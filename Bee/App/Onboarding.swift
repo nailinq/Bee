@@ -13,10 +13,8 @@ final class OnboardingWindowController {
     }
 
     func show() {
-        window.center()
-        // accessory 应用默认不在前台，需要主动激活才能让窗口获得焦点。
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
+        if !window.isVisible { window.center() }
+        WindowPresenter.present(window)
     }
 }
 
