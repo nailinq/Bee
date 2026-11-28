@@ -5,7 +5,7 @@ struct BeeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        MenuBarExtra("Bee", systemImage: "rectangle.stack") {
+        MenuBarExtra("Bee", image: "MenuBarIcon") {
             MenuBarContent(state: appDelegate.state)
         }
     }
