@@ -26,11 +26,12 @@ nonisolated struct AppRef: Sendable {
 /// 已知限制：AX 只返回**当前桌面（Space）**上的窗口和最小化窗口，
 /// 其他桌面上的窗口要用私有 API 才能拿到（FEATURES §1「识别窗口所在 Space」）。
 nonisolated enum WindowEnumerator {
-    static func enumerate(apps: [AppRef]) -> [WindowInfo] {
-        apps.flatMap(windows(of:))
+    /// `observers` 中有对应应用的，顺便给每个窗口注册窗口级通知（关闭、改标题、最小化）。
+    static func enumerate(apps: [AppRef], observers: [pid_t: AppWindowObserver] = [:]) -> [WindowInfo] {
+        apps.flatMap { windows(of: $0, observer: observers[$0.pid]) }
     }
 
-    private static func windows(of app: AppRef) -> [WindowInfo] {
+    private static func windows(of app: AppRef, observer: AppWindowObserver?) -> [WindowInfo] {
         let appElement = AXUIElementCreateApplication(app.pid)
         guard let elements: [AXUIElement] = appElement.attribute(kAXWindowsAttribute) else { return [] }
         return elements.compactMap { element in
@@ -39,6 +40,7 @@ nonisolated enum WindowEnumerator {
             guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole,
                   let id = element.windowID
             else { return nil }
+            observer?.watch(window: element)
             return WindowInfo(
                 id: id,
                 pid: app.pid,

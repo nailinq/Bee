@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 /// 面板会话的状态机（FEATURES §2–§4）。界面由 SwitcherPanel 负责。
 ///
@@ -30,6 +31,7 @@ final class Switcher {
     private var removed: Set<CGWindowID> = []
     private var showTask: Task<Void, Never>?
     private var outsideClickMonitor: Any?
+    private let log = Logger(subsystem: "com.morus.Bee", category: "Switcher")
 
     init(store: WindowStore, prefs: Preferences) {
         self.store = store
@@ -139,6 +141,8 @@ final class Switcher {
     // MARK: - 会话
 
     private func begin(reverse: Bool) {
+        let clock = ContinuousClock()
+        let started = clock.now
         isOpen = true
         mode = .switching
         optionHeld = true
@@ -158,12 +162,16 @@ final class Switcher {
         }
         onCaptureChange?(true)
         updatePanel()
+        // 性能目标（FEATURES §8）：准备耗时 < 50 ms。呼出延迟是有意等待，不计入。
+        log.info("session prepared: \(self.items.count) windows in \((clock.now - started).milliseconds) ms")
 
         showTask = Task { [weak self] in
             guard let self else { return }
             try? await Task.sleep(for: self.prefs.showDelay)
             guard !Task.isCancelled, self.isOpen else { return }
+            let showStart = clock.now
             self.panel.show()
+            self.log.info("panel shown in \((clock.now - showStart).milliseconds) ms (total \((clock.now - started).milliseconds) ms incl. delay)")
         }
         // 缓存可能稍旧：后台刷新一次，结果到达后合并（见 mergeLatestWindows）。
         store.refresh()
