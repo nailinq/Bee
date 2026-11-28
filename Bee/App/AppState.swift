@@ -18,7 +18,7 @@ final class AppState {
     @ObservationIgnored private var settings: SettingsWindowController?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var storeStarted = false
-    @ObservationIgnored private let log = Logger(subsystem: "com.morus.Bee", category: "App")
+    @ObservationIgnored private let log = Logger(subsystem: "com.mulpet.Bee", category: "App")
 
     func start() {
         // 所有 AX 调用最多等 1 秒，避免卡住的应用拖死 Bee。

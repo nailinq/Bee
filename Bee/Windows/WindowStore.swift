@@ -31,7 +31,7 @@ final class WindowStore {
     private var unresolvable: [CGWindowID: ContinuousClock.Instant] = [:]
 
     private var icons: [pid_t: NSImage] = [:]
-    private let log = Logger(subsystem: "com.morus.Bee", category: "Windows")
+    private let log = Logger(subsystem: "com.mulpet.Bee", category: "Windows")
 
     // MARK: - 启动
 

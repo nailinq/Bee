@@ -29,7 +29,7 @@ final class HotkeyMonitor {
     private var source: CFRunLoopSource?
     private var optionDown = false
     private var commandTap = CommandTapDetector()
-    private let log = Logger(subsystem: "com.morus.Bee", category: "Hotkey")
+    private let log = Logger(subsystem: "com.mulpet.Bee", category: "Hotkey")
 
     func setDoubleCommandInterval(milliseconds: Int) {
         commandTap.interval = UInt64(milliseconds) * 1_000_000

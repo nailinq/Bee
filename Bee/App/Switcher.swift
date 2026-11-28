@@ -33,7 +33,7 @@ final class Switcher {
     private var outsideClickMonitor: Any?
     /// 本次会话面板所在的屏幕（由「面板出现位置」决定，也用于「仅当前显示器」过滤）。
     private var sessionScreen: NSScreen?
-    private let log = Logger(subsystem: "com.morus.Bee", category: "Switcher")
+    private let log = Logger(subsystem: "com.mulpet.Bee", category: "Switcher")
 
     init(store: WindowStore, prefs: Preferences) {
         self.store = store

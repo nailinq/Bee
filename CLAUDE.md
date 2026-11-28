@@ -18,10 +18,10 @@ xcodebuild -scheme Bee -configuration Debug test           # 测试（需先添�
 
 - `Bee.xcodeproj/project.xcproj`：Xcode 27 的新版文本格式项目文件。`Bee/` 是**文件夹引用**，在 `Bee/` 下新建的 `.swift` 文件会自动加入 target，**无需修改项目文件**。
 - 环境：Xcode 27.2，部署目标 macOS 27.2，Swift 5 语言模式，`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`（未标注的代码默认在主线程 actor 上）。
-- Bundle ID：`com.morus.Bee`
+- Bundle ID：`com.mulpet.Bee`
 - 不显示 Dock 图标：构建设置 `INFOPLIST_KEY_LSUIElement = YES`（Info.plist 的 `LSUIElement`），启动前生效，不需要代码。
 - Bee 自己的普通窗口（设置、权限引导）一律用 `WindowPresenter.present` 显示：处理协作式激活被拒、窗口被压在后面的问题，打开期间临时显示 Dock 图标。
-- 日志用 `os.Logger`（subsystem `com.morus.Bee`），查看：`log stream --predicate 'subsystem == "com.morus.Bee"'`
+- 日志用 `os.Logger`（subsystem `com.mulpet.Bee`），查看：`log stream --predicate 'subsystem == "com.mulpet.Bee"'`
 
 计划的代码分层（在 `Bee/` 下按目录组织）：
 
@@ -44,7 +44,7 @@ xcodebuild -scheme Bee -configuration Debug test           # 测试（需先添�
 - **App Sandbox 必须保持关闭**（`ENABLE_APP_SANDBOX = NO`，不要重新打开）。沙盒内无法用辅助功能 API 控制其他应用的窗口，也无法全局监听键盘。因此不能上架 App Store，以开发者签名 + 公证方式分发。
 - **权限**：辅助功能（AX API、CGEventTap）和屏幕录制（缩略图）。检查用 `AXIsProcessTrusted()` / `CGPreflightScreenCaptureAccess()`。
 - **权限与签名绑定**：签名变化后系统会认为是新应用，权限失效且设置里的开关看起来仍是打开的。调试中出现「明明授权了却不生效」时执行：
-  `tccutil reset Accessibility com.morus.Bee` 和 `tccutil reset ScreenCapture com.morus.Bee`，然后重新授权。
+  `tccutil reset Accessibility com.mulpet.Bee` 和 `tccutil reset ScreenCapture com.mulpet.Bee`，然后重新授权。
 - **CGEventTap 回调必须极快**：超时会被系统禁用（收到 `tapDisabledByTimeout`），需要在回调里重新 `CGEvent.tapEnable`。回调里不要做 AX 调用或任何 I/O。
 - **AX 调用是同步跨进程的**，目标应用卡住时会阻塞。不要在主线程批量调用；放到后台（`nonisolated` / 独立 actor），并用 `AXUIElementSetMessagingTimeout` 设置超时。
 - **按键用 `keyCode` 识别**，不要用 `characters`（按住 ⌥ 时字符会变）。

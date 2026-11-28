@@ -39,7 +39,7 @@ enum WindowScope: String, CaseIterable, Identifiable {
     }
 }
 
-/// 用户设置，保存在 UserDefaults（~/Library/Preferences/com.morus.Bee.plist）。见 FEATURES §7。
+/// 用户设置，保存在 UserDefaults（~/Library/Preferences/com.mulpet.Bee.plist）。见 FEATURES §7。
 @Observable
 final class Preferences {
     /// 任一设置变化后调用（主线程），用于把新值同步给不直接读设置的模块。
