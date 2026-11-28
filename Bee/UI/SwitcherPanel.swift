@@ -126,7 +126,7 @@ private enum SwitcherLayout {
     static let itemHeight: CGFloat = 140
     static let spacing: CGFloat = 10
     static let padding: CGFloat = 18
-    static let cornerRadius: CGFloat = 28
+    static let cornerRadius: CGFloat = 34
     static let footerHeight: CGFloat = 36
 }
 
@@ -148,7 +148,8 @@ private struct SwitcherView: View {
             if model.items.isEmpty {
                 Text("没有可切换的窗口")
                     .font(.title3)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .shadow(color: .black.opacity(0.65), radius: 2, y: 1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 grid
@@ -158,7 +159,10 @@ private struct SwitcherView: View {
                     .frame(height: SwitcherLayout.footerHeight)
             }
         }
-        .glassEffect(.regular, in: .rect(cornerRadius: SwitcherLayout.cornerRadius))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            ClearLensGlassBackground(cornerRadius: SwitcherLayout.cornerRadius)
+        }
     }
 
     private var grid: some View {
@@ -188,6 +192,25 @@ private struct SwitcherView: View {
     }
 }
 
+/// 无雾化通透液态玻璃背景（AppKit NSGlassEffectView 透镜变体，见 PrivateAPI.LiquidGlass）。
+/// 作为独立背景视图放置，避免 NSGlassEffectView 对前景应用图标叠加 vibrancy 滤镜或边缘位移扭曲。
+private struct ClearLensGlassBackground: NSViewRepresentable {
+    let cornerRadius: CGFloat
+
+    func makeNSView(context: Context) -> NSGlassEffectView {
+        let view = NSGlassEffectView()
+        view.cornerRadius = cornerRadius
+        LiquidGlass.configureClearLens(view)
+        return view
+    }
+
+    func updateNSView(_ view: NSGlassEffectView, context: Context) {
+        if view.cornerRadius != cornerRadius {
+            view.cornerRadius = cornerRadius
+        }
+    }
+}
+
 /// Stick 模式底部提示栏。
 private struct StickFooter: View {
     let state: SwitcherPanelState
@@ -200,7 +223,7 @@ private struct StickFooter: View {
                     .foregroundStyle(action.color)
                 Text("按角标选择目标 · 再按 \(action.key) 作用于选中项 · Esc 取消")
             } else {
-                Text("Stick").fontWeight(.semibold)
+                Text("Stick").fontWeight(.semibold).foregroundStyle(.white)
                 Text("角标 跳转")
                 Text("W 关闭")
                 Text("Q 退出")
@@ -210,8 +233,9 @@ private struct StickFooter: View {
                 Text("Esc 退出")
             }
         }
-        .font(.system(size: 12))
-        .foregroundStyle(.secondary)
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(.white.opacity(0.85))
+        .shadow(color: .black.opacity(0.75), radius: 2, y: 1)
         .frame(maxWidth: .infinity)
     }
 }
@@ -233,22 +257,41 @@ private struct ItemView: View {
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 64, height: 64)
+                .opacity(item.isDimmed ? 0.55 : 1)
+                .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
             titleText
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12, weight: .semibold))
                 .lineLimit(2)
                 .truncationMode(.middle)
                 .multilineTextAlignment(.center)
+                .opacity(item.isDimmed ? 0.65 : 1)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
             Text(item.appName)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.78))
                 .lineLimit(1)
+                .opacity(item.isDimmed ? 0.65 : 1)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
         }
         .padding(10)
         .frame(width: SwitcherLayout.itemWidth, height: SwitcherLayout.itemHeight)
-        .opacity(isFilteredOut ? 0.2 : item.isDimmed ? 0.55 : 1)
         .background {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.35) : .clear)
+            if isSelected {
+                // 全透玻璃上避免厚白块遮挡背景，改用极淡光泽底 + 亮边高光环
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(.white.opacity(0.12))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [.white.opacity(0.7), .white.opacity(0.2)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1.2
+                            )
+                    }
+            }
         }
         .overlay(alignment: .topLeading) {
             if let hint = item.hint {
@@ -257,16 +300,19 @@ private struct ItemView: View {
                     .padding(.horizontal, 5)
                     .frame(minWidth: 24, minHeight: 24)
                     .background(Capsule().fill(state.action?.color ?? Color.accentColor))
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.32), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
                     .padding(6)
             }
         }
+        .opacity(isFilteredOut ? 0.2 : 1)
         .contentShape(.rect)
     }
 
-    /// 共同的开头 / 结尾淡化，不同的部分保持醒目。
+    /// 全透明玻璃直接透出桌面壁纸与深浅窗口，采用桌面图标同款白字 + 深色阴影保证任何背景下清晰。
     private var titleText: Text {
         let title = item.title
-        return Text("\(Text(title.prefix).foregroundStyle(.tertiary))\(Text(title.distinct))\(Text(title.suffix).foregroundStyle(.tertiary))")
+        return Text("\(Text(title.prefix).foregroundStyle(.white.opacity(0.68)))\(Text(title.distinct).foregroundStyle(.white))\(Text(title.suffix).foregroundStyle(.white.opacity(0.68)))")
     }
 
     /// 已输入的前缀部分淡化，剩下要按的字母保持醒目。

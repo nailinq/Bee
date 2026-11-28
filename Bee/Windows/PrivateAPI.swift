@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Darwin
 import Foundation
@@ -181,5 +182,27 @@ nonisolated enum Spaces {
     private static func load<T>(_ path: String, _ symbol: String) -> T? {
         guard let handle = dlopen(path, RTLD_LAZY), let pointer = dlsym(handle, symbol) else { return nil }
         return unsafeBitCast(pointer, to: T.self)
+    }
+}
+
+// MARK: - 液态玻璃透镜材质
+
+/// macOS 27 公开的 `NSGlassEffectView.Style.clear`（及 SwiftUI `.glassEffect(.clear)`）底层仍带有
+/// 0.5x 降采样 + 10pt 高斯模糊与 10% 浅白底色，会把背景画面糊成雾面。
+/// `NSGlassEffectView` 内部的 `_variant = 20`（对应 DesignLibrary 的 `loupe` 透镜配置）是真正的无雾化水滴玻璃：
+/// 1x 原始清晰度、0 模糊、0 底色提亮，同时保留四周 17pt 弧面折射与高光描边。
+///
+/// 先设公开的 `.clear` 保底；若未来系统移除 `set_variant:`，自动退回公开样式，不会崩溃。
+enum LiquidGlass {
+    private static let setVariantSelector = Selector(("set_variant:"))
+    /// `DesignLibrary.GlassMaterialProvider.Configuration.loupe` 在 `NSGlassEffectView` 中的枚举值
+    private static let loupeVariant = 20
+
+    static func configureClearLens(_ view: NSGlassEffectView) {
+        if view.responds(to: setVariantSelector) {
+            view.setValue(loupeVariant, forKey: "_variant")
+        } else {
+            view.style = .clear
+        }
     }
 }
