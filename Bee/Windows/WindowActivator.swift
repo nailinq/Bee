@@ -9,11 +9,19 @@ enum WindowActivator {
 
         let element = window.element
         let pid = window.pid
+        let windowID = window.id
         let unminimize = window.isMinimized
         // AX 调用可能被卡住的应用阻塞，放到后台线程，避免拖慢全局键盘监听。
         Task.detached(priority: .userInitiated) {
             if unminimize { element.set(kAXMinimizedAttribute, kCFBooleanFalse) }
-            // 先在应用内部把它设为主窗口并抬到最前，再把应用切到前台。
+
+            // 首选：SkyLight 只把这一个窗口切到前台，同一应用的其他窗口保持原位。
+            if SkyLight.focus(pid: pid, windowID: windowID) {
+                element.perform(kAXRaiseAction)
+                return
+            }
+
+            // 退路（私有 API 不可用时）：公开 API 只能激活整个应用，其他窗口会一起被提到前面。
             // 用 AX 的 frontmost 而非 NSRunningApplication.activate()：
             // 后者在 macOS 14+ 受「协作式激活」限制，后台应用发起时可能被系统拒绝。
             element.set(kAXMainAttribute, kCFBooleanTrue)
