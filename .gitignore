@@ -1,0 +1,9 @@
+# macOS
+.DS_Store
+
+# Xcode 个人状态（窗口布局、断点、scheme 排序等）
+xcuserdata/
+
+# 构建产物
+build/
+DerivedData/
