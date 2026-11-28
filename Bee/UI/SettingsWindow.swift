@@ -45,6 +45,9 @@ private struct SettingsView: View {
             }
 
             Section("面板") {
+                Picker("面板样式", selection: $prefs.panelStyle) {
+                    ForEach(PanelStyle.allCases) { Text($0.title).tag($0) }
+                }
                 Picker("面板出现位置", selection: $prefs.panelPlacement) {
                     ForEach(PanelPlacement.allCases) { Text($0.title).tag($0) }
                 }

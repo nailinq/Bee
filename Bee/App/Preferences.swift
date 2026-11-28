@@ -1,6 +1,18 @@
 import Foundation
 import Observation
 
+/// 面板视觉材质样式。
+enum PanelStyle: String, CaseIterable, Identifiable {
+    case liquidGlass, frosted
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .liquidGlass: "液态玻璃（通透折射）"
+        case .frosted: "磨砂玻璃（经典清晰）"
+        }
+    }
+}
+
 /// 面板出现在哪块屏幕。
 enum PanelPlacement: String, CaseIterable, Identifiable {
     case mouseScreen, activeWindowScreen, mainScreen
@@ -34,6 +46,7 @@ final class Preferences {
     @ObservationIgnored var onChange: (() -> Void)?
 
     private enum Key {
+        static let panelStyle = "panelStyle"
         static let ignoreMouseHover = "ignoreMouseHover"
         static let showDelayMs = "showDelayMs"
         static let doubleCommandIntervalMs = "doubleCommandIntervalMs"
@@ -47,6 +60,7 @@ final class Preferences {
 
     private let defaults = UserDefaults.standard
 
+    var panelStyle: PanelStyle { didSet { save(panelStyle.rawValue, Key.panelStyle) } }
     /// 开启后鼠标悬停不改变选中项（避免面板弹出在鼠标下方时误选），点击仍有效。
     var ignoreMouseHover: Bool { didSet { save(ignoreMouseHover, Key.ignoreMouseHover) } }
     /// 呼出延迟：快速按下松开 ⌥Tab 时不显示面板，直接切换（避免闪烁）。
@@ -66,6 +80,7 @@ final class Preferences {
 
     init() {
         defaults.register(defaults: [
+            Key.panelStyle: PanelStyle.liquidGlass.rawValue,
             Key.ignoreMouseHover: true,
             Key.showDelayMs: 100,
             Key.doubleCommandIntervalMs: 300,
@@ -76,6 +91,7 @@ final class Preferences {
             Key.mnemonicHints: true,
             Key.excludedBundleIDs: [String](),
         ])
+        panelStyle = PanelStyle(rawValue: defaults.string(forKey: Key.panelStyle) ?? "") ?? .liquidGlass
         ignoreMouseHover = defaults.bool(forKey: Key.ignoreMouseHover)
         showDelayMs = defaults.integer(forKey: Key.showDelayMs)
         doubleCommandIntervalMs = defaults.integer(forKey: Key.doubleCommandIntervalMs)

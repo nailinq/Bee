@@ -56,6 +56,7 @@ final class AppState {
     /// 把设置同步给不直接读设置的模块。其余设置由 Switcher 每次打开面板时读取。
     private func applyPreferences() {
         hotkey.setDoubleCommandInterval(milliseconds: prefs.doubleCommandIntervalMs)
+        switcher.refreshAppearance()
     }
 
     func showOnboarding() {

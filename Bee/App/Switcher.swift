@@ -110,6 +110,10 @@ final class Switcher {
         if isOpen { close() }
     }
 
+    func refreshAppearance() {
+        if isOpen { refreshPanelState() }
+    }
+
     // MARK: - 字母键
 
     private func handleLetter(_ letter: Character) {
@@ -365,6 +369,7 @@ final class Switcher {
 
     private var panelState: SwitcherPanelState {
         SwitcherPanelState(
+            style: prefs.panelStyle,
             isStick: mode == .stick,
             action: action,
             pendingPrefix: pendingPrefix.map { String($0).uppercased() }

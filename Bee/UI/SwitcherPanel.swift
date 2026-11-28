@@ -13,8 +13,9 @@ struct SwitcherItem: Identifiable {
     let isDimmed: Bool
 }
 
-/// 会话状态：决定提示栏内容、角标颜色、双字母输入时的高亮。
+/// 会话状态：决定面板材质、提示栏内容、角标颜色、双字母输入时的高亮。
 struct SwitcherPanelState {
+    var style: PanelStyle = .liquidGlass
     var isStick = false
     var action: WindowAction?
     /// 已输入的双字母前缀（大写）
@@ -126,7 +127,8 @@ private enum SwitcherLayout {
     static let itemHeight: CGFloat = 140
     static let spacing: CGFloat = 10
     static let padding: CGFloat = 18
-    static let cornerRadius: CGFloat = 34
+    static let liquidCornerRadius: CGFloat = 34
+    static let frostedCornerRadius: CGFloat = 28
     static let footerHeight: CGFloat = 36
 }
 
@@ -143,13 +145,15 @@ private final class SwitcherModel {
 private struct SwitcherView: View {
     let model: SwitcherModel
 
+    private var isLiquid: Bool { model.state.style == .liquidGlass }
+
     var body: some View {
         VStack(spacing: 0) {
             if model.items.isEmpty {
                 Text("没有可切换的窗口")
                     .font(.title3)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .shadow(color: .black.opacity(0.65), radius: 2, y: 1)
+                    .foregroundStyle(isLiquid ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary))
+                    .shadow(color: isLiquid ? .black.opacity(0.65) : .clear, radius: 2, y: 1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 grid
@@ -160,9 +164,7 @@ private struct SwitcherView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            ClearLensGlassBackground(cornerRadius: SwitcherLayout.cornerRadius)
-        }
+        .panelBackground(style: model.state.style)
     }
 
     private var grid: some View {
@@ -192,6 +194,20 @@ private struct SwitcherView: View {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func panelBackground(style: PanelStyle) -> some View {
+        switch style {
+        case .liquidGlass:
+            self.background {
+                ClearLensGlassBackground(cornerRadius: SwitcherLayout.liquidCornerRadius)
+            }
+        case .frosted:
+            self.glassEffect(.regular, in: .rect(cornerRadius: SwitcherLayout.frostedCornerRadius))
+        }
+    }
+}
+
 /// 无雾化通透液态玻璃背景（AppKit NSGlassEffectView 透镜变体，见 PrivateAPI.LiquidGlass）。
 /// 作为独立背景视图放置，避免 NSGlassEffectView 对前景应用图标叠加 vibrancy 滤镜或边缘位移扭曲。
 private struct ClearLensGlassBackground: NSViewRepresentable {
@@ -215,6 +231,8 @@ private struct ClearLensGlassBackground: NSViewRepresentable {
 private struct StickFooter: View {
     let state: SwitcherPanelState
 
+    private var isLiquid: Bool { state.style == .liquidGlass }
+
     var body: some View {
         HStack(spacing: 14) {
             if let action = state.action {
@@ -223,7 +241,9 @@ private struct StickFooter: View {
                     .foregroundStyle(action.color)
                 Text("按角标选择目标 · 再按 \(action.key) 作用于选中项 · Esc 取消")
             } else {
-                Text("Stick").fontWeight(.semibold).foregroundStyle(.white)
+                Text("Stick")
+                    .fontWeight(.semibold)
+                    .foregroundStyle(isLiquid ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
                 Text("角标 跳转")
                 Text("W 关闭")
                 Text("Q 退出")
@@ -233,9 +253,9 @@ private struct StickFooter: View {
                 Text("Esc 退出")
             }
         }
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(.white.opacity(0.85))
-        .shadow(color: .black.opacity(0.75), radius: 2, y: 1)
+        .font(.system(size: 12, weight: isLiquid ? .medium : .regular))
+        .foregroundStyle(isLiquid ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary))
+        .shadow(color: isLiquid ? .black.opacity(0.75) : .clear, radius: 2, y: 1)
         .frame(maxWidth: .infinity)
     }
 }
@@ -244,6 +264,8 @@ private struct ItemView: View {
     let item: SwitcherItem
     let isSelected: Bool
     let state: SwitcherPanelState
+
+    private var isLiquid: Bool { state.style == .liquidGlass }
 
     /// 正在输入双字母时，不匹配前缀的项变暗。
     private var isFilteredOut: Bool {
@@ -257,40 +279,45 @@ private struct ItemView: View {
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 64, height: 64)
-                .opacity(item.isDimmed ? 0.55 : 1)
-                .shadow(color: .black.opacity(0.28), radius: 5, y: 2)
+                .opacity(isLiquid && item.isDimmed ? 0.55 : 1)
+                .shadow(color: isLiquid ? .black.opacity(0.28) : .clear, radius: 5, y: 2)
             titleText
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 12, weight: isLiquid ? .semibold : .medium))
                 .lineLimit(2)
                 .truncationMode(.middle)
                 .multilineTextAlignment(.center)
-                .opacity(item.isDimmed ? 0.65 : 1)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                .opacity(isLiquid && item.isDimmed ? 0.65 : 1)
+                .shadow(color: isLiquid ? .black.opacity(0.8) : .clear, radius: 2, y: 1)
             Text(item.appName)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.78))
+                .font(.system(size: 10, weight: isLiquid ? .medium : .regular))
+                .foregroundStyle(isLiquid ? AnyShapeStyle(.white.opacity(0.78)) : AnyShapeStyle(.secondary))
                 .lineLimit(1)
-                .opacity(item.isDimmed ? 0.65 : 1)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 1)
+                .opacity(isLiquid && item.isDimmed ? 0.65 : 1)
+                .shadow(color: isLiquid ? .black.opacity(0.8) : .clear, radius: 2, y: 1)
         }
         .padding(10)
         .frame(width: SwitcherLayout.itemWidth, height: SwitcherLayout.itemHeight)
+        .opacity(!isLiquid && item.isDimmed ? 0.55 : 1)
         .background {
             if isSelected {
-                // 全透玻璃上避免厚白块遮挡背景，改用极淡光泽底 + 亮边高光环
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(.white.opacity(0.12))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [.white.opacity(0.7), .white.opacity(0.2)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 1.2
-                            )
-                    }
+                if isLiquid {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(.white.opacity(0.12))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(
+                                        colors: [.white.opacity(0.7), .white.opacity(0.2)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 1.2
+                                )
+                        }
+                } else {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.35))
+                }
             }
         }
         .overlay(alignment: .topLeading) {
@@ -300,8 +327,12 @@ private struct ItemView: View {
                     .padding(.horizontal, 5)
                     .frame(minWidth: 24, minHeight: 24)
                     .background(Capsule().fill(state.action?.color ?? Color.accentColor))
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.32), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                    .overlay {
+                        if isLiquid {
+                            Capsule().strokeBorder(.white.opacity(0.32), lineWidth: 0.5)
+                        }
+                    }
+                    .shadow(color: isLiquid ? .black.opacity(0.28) : .clear, radius: 3, y: 1)
                     .padding(6)
             }
         }
@@ -309,10 +340,12 @@ private struct ItemView: View {
         .contentShape(.rect)
     }
 
-    /// 全透明玻璃直接透出桌面壁纸与深浅窗口，采用桌面图标同款白字 + 深色阴影保证任何背景下清晰。
     private var titleText: Text {
         let title = item.title
-        return Text("\(Text(title.prefix).foregroundStyle(.white.opacity(0.68)))\(Text(title.distinct).foregroundStyle(.white))\(Text(title.suffix).foregroundStyle(.white.opacity(0.68)))")
+        if isLiquid {
+            return Text("\(Text(title.prefix).foregroundStyle(.white.opacity(0.68)))\(Text(title.distinct).foregroundStyle(.white))\(Text(title.suffix).foregroundStyle(.white.opacity(0.68)))")
+        }
+        return Text("\(Text(title.prefix).foregroundStyle(.tertiary))\(Text(title.distinct))\(Text(title.suffix).foregroundStyle(.tertiary))")
     }
 
     /// 已输入的前缀部分淡化，剩下要按的字母保持醒目。
