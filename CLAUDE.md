@@ -7,15 +7,11 @@ Bee 是一个 macOS 窗口切换器（类似 Windows Alt+Tab），特色是用�
 
 ## 构建与运行
 
-本机 `xcode-select` 指向 Command Line Tools，命令行构建需指定 Xcode：
-
 ```sh
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 xcodebuild -scheme Bee -configuration Debug build          # 构建
 xcodebuild -scheme Bee -configuration Debug test           # 测试（需先添加测试 target）
 ```
 
-（或让用户执行一次 `sudo xcode-select -s /Applications/Xcode.app` 永久切换。）
 日常调试在 Xcode 中 ⌘R 运行。
 
 ## 项目结构
