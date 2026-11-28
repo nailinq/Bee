@@ -22,4 +22,11 @@ enum WindowActivator {
             element.perform(kAXRaiseAction)
         }
     }
+
+    /// 把应用切到前台（不指定窗口），例如它正在弹窗询问是否保存。
+    static func activateApp(pid: pid_t) {
+        Task.detached(priority: .userInitiated) {
+            AXUIElementCreateApplication(pid).set(kAXFrontmostAttribute, kCFBooleanTrue)
+        }
+    }
 }

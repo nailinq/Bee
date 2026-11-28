@@ -2,14 +2,12 @@ import CoreGraphics
 import os
 
 enum HotkeyEvent {
-    /// ⌥Tab（reverse = 同时按着 ⇧）
+    /// ⌥Tab（reverse = 同时按着 ⇧）。任何时候都会拦截。
     case trigger(reverse: Bool)
-    /// 会话中松开了 ⌥
-    case modifierReleased
-    /// 会话中按了 Esc
-    case cancel
-    /// 会话中按下的其他键（角标、方向键、回车……），已被拦截
-    case key(Int64)
+    /// ⌥ 从按下变为松开
+    case optionReleased
+    /// 拦截模式下按下的键（角标、动作键、方向键、Esc……）
+    case key(Int64, shift: Bool)
 }
 
 /// 全局键盘监听（CGEventTap）。
@@ -17,14 +15,17 @@ enum HotkeyEvent {
 /// 系统会把每个键盘事件先交给这里，返回 nil 表示「吞掉」不再传给其他应用。
 /// 回调必须极快返回，否则系统会以超时为由禁用监听（这里收到后会自动重新启用）。
 /// 监听挂在主线程 RunLoop 上，所以 handle 运行在主线程。
+///
+/// 这里只负责「拦不拦、转发什么」，模式逻辑（切换 / Stick）在 Switcher 里。
 final class HotkeyMonitor {
     var onEvent: ((HotkeyEvent) -> Void)?
     var isRunning: Bool { tap != nil }
+    /// 为 true 时拦截所有按键并转发（面板打开期间由 Switcher 设置）。
+    var isCapturing = false
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
-    /// 当前是否处于「按住 ⌥ 的切换会话」中。
-    private var sessionActive = false
+    private var optionDown = false
     private let log = Logger(subsystem: "com.morus.Bee", category: "Hotkey")
 
     /// 需要辅助功能权限，否则返回 false。
@@ -51,18 +52,14 @@ final class HotkeyMonitor {
         return true
     }
 
-    /// 提前结束会话（如按角标已完成切换），之后的按键不再拦截。
-    func endSession() {
-        sessionActive = false
-    }
-
     func stop() {
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         if let tap { CFMachPortInvalidate(tap) }
         tap = nil
         source = nil
-        sessionActive = false
+        isCapturing = false
+        optionDown = false
     }
 
     fileprivate func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -75,34 +72,26 @@ final class HotkeyMonitor {
             return pass
 
         case .flagsChanged:
-            if sessionActive, !event.flags.contains(.maskAlternate) {
-                sessionActive = false
-                onEvent?(.modifierReleased)
-            }
+            let down = event.flags.contains(.maskAlternate)
+            if optionDown, !down { onEvent?(.optionReleased) }
+            optionDown = down
             return pass
 
         case .keyDown, .keyUp:
+            // Bee 自己合成的按键（如兜底关闭窗口的 ⌘W）直接放行。
+            if event.getIntegerValueField(.eventSourceUserData) == ActionRunner.syntheticEventTag { return pass }
+
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             let isKeyDown = type == .keyDown
+            let shift = event.flags.contains(.maskShift)
 
             if keyCode == KeyCode.tab, Self.isOptionOnly(event.flags) {
-                if isKeyDown {
-                    sessionActive = true
-                    onEvent?(.trigger(reverse: event.flags.contains(.maskShift)))
-                }
+                if isKeyDown { onEvent?(.trigger(reverse: shift)) }
                 return nil   // 吞掉 ⌥Tab 的按下和抬起
             }
-
-            if sessionActive {
-                if isKeyDown {
-                    if keyCode == KeyCode.escape {
-                        sessionActive = false
-                        onEvent?(.cancel)
-                    } else {
-                        onEvent?(.key(keyCode))
-                    }
-                }
-                return nil   // 会话中的按键全部吞掉，避免输入到当前应用
+            if isCapturing {
+                if isKeyDown { onEvent?(.key(keyCode, shift: shift)) }
+                return nil   // 面板打开期间按键全部吞掉，避免输入到当前应用
             }
             return pass
 

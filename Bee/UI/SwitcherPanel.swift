@@ -12,6 +12,14 @@ struct SwitcherItem: Identifiable {
     let isDimmed: Bool
 }
 
+/// 会话状态：决定提示栏内容、角标颜色、双字母输入时的高亮。
+struct SwitcherPanelState {
+    var isStick = false
+    var action: WindowAction?
+    /// 已输入的双字母前缀（大写）
+    var pendingPrefix: String?
+}
+
 /// 切换器面板（液态玻璃）。
 ///
 /// 用 nonactivatingPanel：显示时不抢走当前应用的焦点，所以键盘输入仍由全局监听处理。
@@ -46,14 +54,17 @@ final class SwitcherPanel {
         model.onClick = { [weak self] in self?.onClick?($0) }
     }
 
-    func update(items: [SwitcherItem], selected: Int) {
+    func update(items: [SwitcherItem], selected: Int, state: SwitcherPanelState) {
         model.items = items
         model.selected = selected
+        model.state = state
         layout(on: panel.isVisible ? panel.screen : Self.screenWithMouse())
     }
 
-    func select(_ index: Int) {
-        model.selected = index
+    /// 只更新选中项和状态（列表不变）。
+    func update(selected: Int, state: SwitcherPanelState) {
+        model.selected = selected
+        model.state = state
     }
 
     func show() {
@@ -76,7 +87,8 @@ final class SwitcherPanel {
         model.columns = columns
 
         let width = CGFloat(columns) * (L.itemWidth + L.spacing) - L.spacing + 2 * L.padding
-        let fullHeight = CGFloat(rows) * (L.itemHeight + L.spacing) - L.spacing + 2 * L.padding
+        let footer = model.state.isStick ? L.footerHeight : 0
+        let fullHeight = CGFloat(rows) * (L.itemHeight + L.spacing) - L.spacing + 2 * L.padding + footer
         let height = min(fullHeight, visible.height * 0.85)
         let frame = NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2, width: width, height: height)
         panel.setFrame(frame.integral, display: true)
@@ -99,6 +111,7 @@ private enum SwitcherLayout {
     static let spacing: CGFloat = 10
     static let padding: CGFloat = 18
     static let cornerRadius: CGFloat = 28
+    static let footerHeight: CGFloat = 36
 }
 
 @Observable
@@ -106,6 +119,7 @@ private final class SwitcherModel {
     var items: [SwitcherItem] = []
     var selected = 0
     var columns = 1
+    var state = SwitcherPanelState()
     @ObservationIgnored var onHover: (Int) -> Void = { _ in }
     @ObservationIgnored var onClick: (Int) -> Void = { _ in }
 }
@@ -114,7 +128,7 @@ private struct SwitcherView: View {
     let model: SwitcherModel
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if model.items.isEmpty {
                 Text("没有可切换的窗口")
                     .font(.title3)
@@ -122,6 +136,10 @@ private struct SwitcherView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 grid
+            }
+            if model.state.isStick {
+                StickFooter(state: model.state)
+                    .frame(height: SwitcherLayout.footerHeight)
             }
         }
         .glassEffect(.regular, in: .rect(cornerRadius: SwitcherLayout.cornerRadius))
@@ -136,7 +154,7 @@ private struct SwitcherView: View {
                     spacing: SwitcherLayout.spacing
                 ) {
                     ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                        ItemView(item: item, isSelected: index == model.selected)
+                        ItemView(item: item, isSelected: index == model.selected, state: model.state)
                             .id(item.id)
                             .onHover { inside in if inside { model.onHover(index) } }
                             .onTapGesture { model.onClick(index) }
@@ -153,9 +171,42 @@ private struct SwitcherView: View {
     }
 }
 
+/// Stick 模式底部提示栏。
+private struct StickFooter: View {
+    let state: SwitcherPanelState
+
+    var body: some View {
+        HStack(spacing: 14) {
+            if let action = state.action {
+                Text(action.title)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(action.color)
+                Text("按角标选择目标 · 再按 \(action.key) 作用于选中项 · Esc 取消")
+            } else {
+                Text("Stick").fontWeight(.semibold)
+                Text("角标 跳转")
+                Text("W 关闭")
+                Text("Q 退出")
+                Text("M 最小化")
+                Text("Esc 退出")
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+    }
+}
+
 private struct ItemView: View {
     let item: SwitcherItem
     let isSelected: Bool
+    let state: SwitcherPanelState
+
+    /// 正在输入双字母时，不匹配前缀的项变暗。
+    private var isFilteredOut: Bool {
+        guard let prefix = state.pendingPrefix else { return false }
+        return !(item.hint?.hasPrefix(prefix) ?? false)
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -175,22 +226,31 @@ private struct ItemView: View {
         }
         .padding(10)
         .frame(width: SwitcherLayout.itemWidth, height: SwitcherLayout.itemHeight)
-        .opacity(item.isDimmed ? 0.55 : 1)
+        .opacity(isFilteredOut ? 0.2 : item.isDimmed ? 0.55 : 1)
         .background {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(isSelected ? Color.accentColor.opacity(0.35) : .clear)
         }
         .overlay(alignment: .topLeading) {
             if let hint = item.hint {
-                Text(hint)
+                hintLabel(hint)
                     .font(.system(size: 14, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
                     .frame(minWidth: 24, minHeight: 24)
-                    .background(Capsule().fill(Color.accentColor))
+                    .background(Capsule().fill(state.action?.color ?? Color.accentColor))
                     .padding(6)
             }
         }
         .contentShape(.rect)
+    }
+
+    /// 已输入的前缀部分淡化，剩下要按的字母保持醒目。
+    private func hintLabel(_ hint: String) -> Text {
+        if let prefix = state.pendingPrefix, hint.hasPrefix(prefix) {
+            let rest = String(hint.dropFirst(prefix.count))
+            return Text("\(Text(prefix).foregroundStyle(.white.opacity(0.45)))\(Text(rest).foregroundStyle(.white))")
+        }
+        return Text(hint).foregroundStyle(.white)
     }
 
     private var icon: Image {

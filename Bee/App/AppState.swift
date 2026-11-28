@@ -24,7 +24,7 @@ final class AppState {
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
 
         hotkey.onEvent = { [weak self] event in self?.handle(event) }
-        switcher.endSession = { [weak self] in self?.hotkey.endSession() }
+        switcher.onCaptureChange = { [weak self] capturing in self?.hotkey.isCapturing = capturing }
         permissions.refresh()
         if !permissions.accessibility { showOnboarding() }
         syncListening()
@@ -73,9 +73,8 @@ final class AppState {
     private func handle(_ event: HotkeyEvent) {
         switch event {
         case .trigger(let reverse): switcher.trigger(reverse: reverse)
-        case .key(let keyCode): switcher.handleKey(keyCode)
-        case .modifierReleased: switcher.confirm()
-        case .cancel: switcher.cancel()
+        case .key(let keyCode, let shift): switcher.handleKey(keyCode, shift: shift)
+        case .optionReleased: switcher.optionReleased()
         }
     }
 }
