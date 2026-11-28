@@ -8,7 +8,8 @@ nonisolated struct WindowInfo: Identifiable, @unchecked Sendable {   // AXUIElem
     let element: AXUIElement
     let appName: String
     let bundleID: String?
-    let title: String
+    /// 可变：改标题通知到达时只更新这一项（见 WindowStore.updateTitle）
+    var title: String
     /// 窗口位置和大小，Quartz 全局坐标（左上角为原点）。最小化窗口为最小化前的位置。
     let frame: CGRect?
     let isMinimized: Bool

@@ -97,7 +97,6 @@ nonisolated enum Spaces {
     private typealias CopyWindowsWithOptionsAndTagsFn = @convention(c) (
         Int32, Int32, CFArray, Int32, UnsafeMutablePointer<Int64>, UnsafeMutablePointer<Int64>
     ) -> Unmanaged<CFArray>?
-    private typealias CopySpacesForWindowsFn = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
     private typealias CreateWithRemoteTokenFn = @convention(c) (CFData) -> Unmanaged<AXUIElement>?
 
     private static let skyLightPath = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
@@ -106,14 +105,11 @@ nonisolated enum Spaces {
     private static let mainConnection: MainConnectionFn? = load(skyLightPath, "CGSMainConnectionID")
     private static let copyManagedDisplaySpaces: CopyManagedDisplaySpacesFn? = load(skyLightPath, "CGSCopyManagedDisplaySpaces")
     private static let copyWindowsWithOptionsAndTags: CopyWindowsWithOptionsAndTagsFn? = load(skyLightPath, "CGSCopyWindowsWithOptionsAndTags")
-    private static let copySpacesForWindows: CopySpacesForWindowsFn? = load(skyLightPath, "CGSCopySpacesForWindows")
     private static let createWithRemoteToken: CreateWithRemoteTokenFn? = load(appServicesPath, "_AXUIElementCreateWithRemoteToken")
 
     /// 取不到（私有函数不存在）时返回 nil，调用方退回「只看当前桌面」。
     static func snapshot() -> Snapshot? {
-        guard let mainConnection, let copyManagedDisplaySpaces, let copyWindowsWithOptionsAndTags,
-              let copySpacesForWindows
-        else { return nil }
+        guard let mainConnection, let copyManagedDisplaySpaces, let copyWindowsWithOptionsAndTags else { return nil }
         let connection = mainConnection()
 
         // 1. 所有桌面，及每块显示器当前的桌面
@@ -129,16 +125,21 @@ nonisolated enum Spaces {
             }
         }
 
-        // 2. 这些桌面上的所有窗口（选项 7 = 包括不可见 / 最小化的窗口）
-        var setTags: Int64 = 0
-        var clearTags: Int64 = 0
-        guard let ids = copyWindowsWithOptionsAndTags(connection, 0, allSpaces as CFArray, 7, &setTags, &clearTags)?
-            .takeRetainedValue() as? [NSNumber]
-        else { return nil }
+        // 2. 逐个桌面列出窗口（选项 7 = 包括不可见 / 最小化的窗口），同时得到「窗口 → 所在桌面」。
+        //    桌面只有几个，比逐个窗口查询所在桌面快一个数量级。
+        var spaces: [CGWindowID: Set<SpaceID>] = [:]
+        for space in allSpaces {
+            var setTags: Int64 = 0
+            var clearTags: Int64 = 0
+            let ids = copyWindowsWithOptionsAndTags(connection, 0, [space] as CFArray, 7, &setTags, &clearTags)?
+                .takeRetainedValue() as? [NSNumber] ?? []
+            for id in ids { spaces[id.uint32Value, default: []].insert(space) }
+        }
+        let ids = Array(spaces.keys)
 
         // 3. 所属进程和层级。注意这个函数要的是原始 CGWindowID 数组，不能传 NSNumber 数组。
         let rawIDs = CFArrayCreateMutable(nil, ids.count, nil)!
-        for id in ids { CFArrayAppendValue(rawIDs, UnsafeRawPointer(bitPattern: UInt(id.uint32Value))) }
+        for id in ids { CFArrayAppendValue(rawIDs, UnsafeRawPointer(bitPattern: UInt(id))) }
         let descriptions = CGWindowListCreateDescriptionFromArray(rawIDs) as? [[String: Any]] ?? []
         var owners: [CGWindowID: pid_t] = [:]
         for info in descriptions where (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 {
@@ -147,14 +148,7 @@ nonisolated enum Spaces {
             else { continue }
             owners[id] = pid
         }
-
-        // 4. 每个窗口所在的桌面（掩码 7 = 所有类型的桌面）
-        var spaces: [CGWindowID: Set<SpaceID>] = [:]
-        for id in owners.keys {
-            let result = copySpacesForWindows(connection, 7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue() as? [NSNumber]
-            spaces[id] = Set((result ?? []).map(\.uint64Value))
-        }
-        return Snapshot(currentSpaces: current, windowOwners: owners, windowSpaces: spaces)
+        return Snapshot(currentSpaces: current, windowOwners: owners, windowSpaces: spaces.filter { owners[$0.key] != nil })
     }
 
     /// 为指定进程的这些窗口构造 AX 对象（暴力枚举元素编号）。找到全部即提前结束。

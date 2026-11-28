@@ -4,7 +4,8 @@ import SwiftUI
 
 struct SwitcherItem: Identifiable {
     let id: CGWindowID
-    let title: String
+    /// 标题，已按同应用的其他窗口切分出共同部分（见 TitleDiff）
+    let title: TitleDiff.Parts
     let appName: String
     let icon: NSImage?
     let hint: String?
@@ -232,7 +233,7 @@ private struct ItemView: View {
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 64, height: 64)
-            Text(item.title)
+            titleText
                 .font(.system(size: 12, weight: .medium))
                 .lineLimit(2)
                 .truncationMode(.middle)
@@ -260,6 +261,12 @@ private struct ItemView: View {
             }
         }
         .contentShape(.rect)
+    }
+
+    /// 共同的开头 / 结尾淡化，不同的部分保持醒目。
+    private var titleText: Text {
+        let title = item.title
+        return Text("\(Text(title.prefix).foregroundStyle(.tertiary))\(Text(title.distinct))\(Text(title.suffix).foregroundStyle(.tertiary))")
     }
 
     /// 已输入的前缀部分淡化，剩下要按的字母保持醒目。

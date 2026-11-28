@@ -377,11 +377,18 @@ final class Switcher {
     }
 
     private func updatePanel(animated: Bool = false) {
+        // 同一应用的多个窗口：切出标题的共同部分，界面上弱化显示。
+        var titles: [CGWindowID: TitleDiff.Parts] = [:]
+        for group in Dictionary(grouping: items, by: \.pid).values {
+            for (window, parts) in zip(group, TitleDiff.split(group.map(\.displayTitle))) {
+                titles[window.id] = parts
+            }
+        }
         panel.update(
             items: items.map { window in
                 SwitcherItem(
                     id: window.id,
-                    title: window.displayTitle,
+                    title: titles[window.id] ?? TitleDiff.Parts(distinct: window.displayTitle),
                     appName: window.appName,
                     icon: store.icon(for: window.pid),
                     hint: hints.hint(for: window.id)?.uppercased(),

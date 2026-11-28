@@ -195,10 +195,31 @@ final class WindowStore {
     }
 
     private func handle(notification: String, element: AXUIElement, pid: pid_t) {
-        if notification == kAXFocusedWindowChangedNotification {
+        log.debug("AX \(notification) pid=\(pid)")
+        switch notification {
+        case kAXFocusedWindowChangedNotification:
             stampFocus(of: element)
-        } else {
-            scheduleRefresh(pid: pid)   // 新建 / 关闭 / 改标题 / 最小化
+        case kAXTitleChangedNotification:
+            // 终端、浏览器等会频繁改标题：只更新这一个窗口，不重读整个应用（性能检查发现的热点）。
+            updateTitle(of: element, pid: pid)
+        default:
+            scheduleRefresh(pid: pid)   // 新建 / 关闭 / 最小化 / 还原
+        }
+    }
+
+    private func updateTitle(of element: AXUIElement, pid: pid_t) {
+        Task { [weak self] in
+            let (id, title) = await Task.detached(priority: .utility) { () -> (CGWindowID?, String?) in
+                (element.windowID, element.attribute(kAXTitleAttribute))
+            }.value
+            guard let self, let id, let title,
+                  var list = self.windowsByPID[pid],
+                  let index = list.firstIndex(where: { $0.id == id }),
+                  list[index].title != title
+            else { return }
+            list[index].title = title
+            self.windowsByPID[pid] = list
+            self.onChange?()
         }
     }
 
