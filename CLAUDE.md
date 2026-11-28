@@ -19,7 +19,7 @@ xcodebuild -scheme Bee -configuration Debug test           # 测试（需先添�
 - `Bee.xcodeproj/project.xcproj`：Xcode 27 的新版文本格式项目文件。`Bee/` 是**文件夹引用**，在 `Bee/` 下新建的 `.swift` 文件会自动加入 target，**无需修改项目文件**。
 - 环境：Xcode 27.2，部署目标 macOS 27.2，Swift 5 语言模式，`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`（未标注的代码默认在主线程 actor 上）。
 - Bundle ID：`com.morus.Bee`
-- 不显示 Dock 图标是在 `AppDelegate` 里用 `NSApp.setActivationPolicy(.accessory)` 实现的，没有用 Info.plist 的 `LSUIElement`。
+- 不显示 Dock 图标：构建设置 `INFOPLIST_KEY_LSUIElement = YES`（Info.plist 的 `LSUIElement`），启动前生效，不需要代码。
 - 日志用 `os.Logger`（subsystem `com.morus.Bee`），查看：`log stream --predicate 'subsystem == "com.morus.Bee"'`
 
 计划的代码分层（在 `Bee/` 下按目录组织）：

@@ -10,7 +10,7 @@ Bee 是一个 macOS 窗口切换器：⌥Tab 呼出，用**字母角标**直接�
 ## 0. 运行基础
 
 - [x] **P0** 关闭 App Sandbox（沙盒内无法使用辅助功能 API 和全局事件监听；代价是不能上架 Mac App Store）
-- [x] **P0** 菜单栏常驻应用，不显示 Dock 图标（代码中 `setActivationPolicy(.accessory)`）
+- [x] **P0** 菜单栏常驻应用，不显示 Dock 图标（`LSUIElement = YES`）
 - [x] **P0** 权限引导：首次启动检测并引导开启「辅助功能」「屏幕录制」，授权后无需重启即可生效
 - [x] **P0** 菜单栏菜单：设置… / 暂停 Bee / 退出
 - [ ] **P1** 开机自启动（`SMAppService.mainApp`），设置里可开关
