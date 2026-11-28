@@ -7,7 +7,10 @@ nonisolated struct WindowInfo: Identifiable, @unchecked Sendable {   // AXUIElem
     let pid: pid_t
     let element: AXUIElement
     let appName: String
+    let bundleID: String?
     let title: String
+    /// 窗口位置和大小，Quartz 全局坐标（左上角为原点）。最小化窗口为最小化前的位置。
+    let frame: CGRect?
     let isMinimized: Bool
     let isAppHidden: Bool
 
@@ -18,6 +21,7 @@ nonisolated struct WindowInfo: Identifiable, @unchecked Sendable {   // AXUIElem
 nonisolated struct AppRef: Sendable {
     let pid: pid_t
     let name: String
+    let bundleID: String?
     let isHidden: Bool
 }
 
@@ -46,7 +50,9 @@ nonisolated enum WindowEnumerator {
                 pid: app.pid,
                 element: element,
                 appName: app.name,
+                bundleID: app.bundleID,
                 title: element.attribute(kAXTitleAttribute) ?? "",
+                frame: element.frame,
                 isMinimized: element.attribute(kAXMinimizedAttribute) ?? false,
                 isAppHidden: app.isHidden
             )

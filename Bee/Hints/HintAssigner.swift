@@ -22,6 +22,9 @@ nonisolated struct HintAssigner {
     /// 计算前缀数量时额外预留的空位，给面板打开期间新出现的窗口。
     static let reserve = 2
 
+    /// 是否用应用名首字母助记；关闭后按固定的手感顺序分配。
+    var useMnemonic = true
+
     /// 当前作为前缀的字母（按启用顺序）。
     private(set) var prefixes: [Character] = []
     private(set) var hintByID: [ID: String] = [:]
@@ -42,7 +45,7 @@ nonisolated struct HintAssigner {
     /// 会话中调用：只给还没有角标的窗口分配，不改动已有角标和前缀，也不回收任何角标。
     mutating func assignNew(_ items: [(id: ID, name: String)]) {
         for item in items where hintByID[item.id] == nil {
-            let candidates = Self.candidates(for: item.name)
+            let candidates = useMnemonic ? Self.candidates(for: item.name) : Self.keys
             if let single = candidates.first(where: { !isPrefix($0) && idByHint[String($0)] == nil }) {
                 set(String(single), for: item.id)
                 continue

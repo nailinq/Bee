@@ -31,6 +31,8 @@ final class Switcher {
     private var removed: Set<CGWindowID> = []
     private var showTask: Task<Void, Never>?
     private var outsideClickMonitor: Any?
+    /// 本次会话面板所在的屏幕（由「面板出现位置」决定，也用于「仅当前显示器」过滤）。
+    private var sessionScreen: NSScreen?
     private let log = Logger(subsystem: "com.morus.Bee", category: "Switcher")
 
     init(store: WindowStore, prefs: Preferences) {
@@ -158,11 +160,19 @@ final class Switcher {
         action = nil
         pendingPrefix = nil
         removed = []
-        items = store.recencyOrdered()
+        if hints.useMnemonic != prefs.mnemonicHints {
+            hints = HintAssigner()   // 助记开关变了：全部重新分配
+            hints.useMnemonic = prefs.mnemonicHints
+        }
+
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let all = store.recencyOrdered()
+        sessionScreen = targetScreen(currentWindow: all.first { $0.pid == frontPID })
+        panel.targetScreen = sessionScreen
+        items = all.filter(isShown)
         hints.beginSession(items.map { ($0.id, $0.appName) })
 
         // 第一个通常是当前窗口，默认选中上一个窗口（与 Windows Alt+Tab 一致）。
-        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let firstIsCurrent = items.first?.pid == frontPID
         if reverse {
             selected = max(items.count - 1, 0)
@@ -259,6 +269,16 @@ final class Switcher {
 
         case .minimize:
             ActionRunner.toggleMinimize(window)
+
+        case .hide:
+            ActionRunner.toggleHide(pid: window.pid)
+
+        case .fullScreen:
+            // 例外：全屏会切换到新桌面，面板里其他桌面的窗口也拿不到了，
+            // 所以退出 Stick 模式并切到该窗口，而不是保持面板。
+            jump(to: index)
+            ActionRunner.toggleFullScreen(window, after: .milliseconds(200))
+            return
         }
 
         updatePanel()
@@ -283,7 +303,7 @@ final class Switcher {
     /// 面板打开期间刷新结果到达：保留现有顺序和角标，只删除已关闭的、在末尾追加新窗口。
     private func mergeLatestWindows() {
         guard isOpen else { return }
-        let latestList = store.windows.filter { !removed.contains($0.id) }
+        let latestList = store.windows.filter { !removed.contains($0.id) && isShown($0) }
         let latest = Dictionary(latestList.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let selectedID = items.indices.contains(selected) ? items[selected].id : nil
 
@@ -296,6 +316,31 @@ final class Switcher {
         items = merged
         selected = merged.firstIndex { $0.id == selectedID } ?? min(selected, max(merged.count - 1, 0))
         updatePanel()
+    }
+
+    // MARK: - 设置相关
+
+    /// 按设置过滤：最小化 / 隐藏应用的窗口、排除的应用、窗口范围。
+    private func isShown(_ window: WindowInfo) -> Bool {
+        if !prefs.showMinimized, window.isMinimized { return false }
+        if !prefs.showHiddenApps, window.isAppHidden { return false }
+        if let id = window.bundleID, prefs.excludedBundleIDs.contains(id) { return false }
+        if prefs.windowScope == .currentDisplay, let screen = sessionScreen, let frame = window.frame,
+           Screens.containing(quartzRect: frame) != screen {
+            return false
+        }
+        return true
+    }
+
+    private func targetScreen(currentWindow: WindowInfo?) -> NSScreen? {
+        switch prefs.panelPlacement {
+        case .mouseScreen:
+            return Screens.withMouse()
+        case .activeWindowScreen:
+            return currentWindow?.frame.flatMap { Screens.containing(quartzRect: $0) } ?? Screens.withMouse()
+        case .mainScreen:
+            return Screens.primary
+        }
     }
 
     private func move(by delta: Int, wrap: Bool = true) {

@@ -122,7 +122,7 @@ final class WindowStore {
             removeApp(pid)
             return
         }
-        let ref = AppRef(pid: pid, name: app.localizedName ?? "", isHidden: app.isHidden)
+        let ref = AppRef(pid: pid, name: app.localizedName ?? "", bundleID: app.bundleIdentifier, isHidden: app.isHidden)
         let version = bumpVersion(pid)
         let observers = self.observers[pid].map { [pid: $0] } ?? [:]
 
@@ -267,7 +267,7 @@ final class WindowStore {
         let own = ProcessInfo.processInfo.processIdentifier
         return NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular && $0.processIdentifier != own }
-            .map { AppRef(pid: $0.processIdentifier, name: $0.localizedName ?? "", isHidden: $0.isHidden) }
+            .map { AppRef(pid: $0.processIdentifier, name: $0.localizedName ?? "", bundleID: $0.bundleIdentifier, isHidden: $0.isHidden) }
     }
 
     private static func isRunning(_ pid: pid_t) -> Bool {

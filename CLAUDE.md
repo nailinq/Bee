@@ -57,7 +57,8 @@ xcodebuild -scheme Bee -configuration Debug test           # 测试（需先添�
 - 动作键 `p w q f m h` 永远不作为角标，两种模式角标一致。`w q f m h` = 关闭窗口 / 退出应用 / 全屏 / 最小化 / 隐藏。
 - `p` 的功能**待用户决定**，在此之前不要实现，但它仍保留为动作键（不分配为角标）。
 - 一个字母要么是单字母角标，要么是双字母前缀，不能两者兼任。
-- Stick 模式中跳转到窗口后退出 Stick 模式；执行动作后面板保持。
+- Stick 模式中跳转到窗口后退出 Stick 模式；执行动作后面板保持（例外：`f` 全屏会切换桌面，执行后退出 Stick 并切到该窗口）。
+- 设置项集中在 `Preferences`（UserDefaults）；Switcher 每次打开面板时读取，不直接读设置的模块（如按键监听）由 `AppState.applyPreferences()` 同步。
 - 液态玻璃：SwiftUI 用 `.glassEffect()`，AppKit 用 `NSGlassEffectView`。
 
 

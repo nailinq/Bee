@@ -27,6 +27,8 @@ final class SwitcherPanel {
     var onHover: ((Int) -> Void)?
     var onClick: ((Int) -> Void)?
     private(set) var columns = 1
+    /// 面板显示在哪块屏幕（每次会话开始时由 Switcher 设置）。
+    var targetScreen: NSScreen?
 
     private let panel: NSPanel
     private let model = SwitcherModel()
@@ -58,7 +60,7 @@ final class SwitcherPanel {
         model.items = items
         model.selected = selected
         model.state = state
-        layout(on: panel.isVisible ? panel.screen : Self.screenWithMouse())
+        layout(on: panel.isVisible ? panel.screen : targetScreen ?? Screens.withMouse())
     }
 
     /// 只更新选中项和状态（列表不变）。
@@ -68,7 +70,7 @@ final class SwitcherPanel {
     }
 
     func show() {
-        layout(on: Self.screenWithMouse())
+        layout(on: targetScreen ?? Screens.withMouse())
         panel.orderFrontRegardless()
     }
 
@@ -92,11 +94,6 @@ final class SwitcherPanel {
         let height = min(fullHeight, visible.height * 0.85)
         let frame = NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2, width: width, height: height)
         panel.setFrame(frame.integral, display: true)
-    }
-
-    private static func screenWithMouse() -> NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
     }
 }
 
@@ -188,6 +185,8 @@ private struct StickFooter: View {
                 Text("W 关闭")
                 Text("Q 退出")
                 Text("M 最小化")
+                Text("H 隐藏")
+                Text("F 全屏")
                 Text("Esc 退出")
             }
         }

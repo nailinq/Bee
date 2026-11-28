@@ -21,6 +21,19 @@ nonisolated extension AXUIElement {
         AXUIElementPerformAction(self, action as CFString) == .success
     }
 
+    /// 位置 + 大小（Quartz 全局坐标）。
+    var frame: CGRect? {
+        guard let positionValue: AXValue = attribute(kAXPositionAttribute),
+              let sizeValue: AXValue = attribute(kAXSizeAttribute)
+        else { return nil }
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(positionValue, .cgPoint, &origin),
+              AXValueGetValue(sizeValue, .cgSize, &size)
+        else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
     var windowID: CGWindowID? {
         var id: CGWindowID = 0
         return _AXUIElementGetWindow(self, &id) == .success && id != 0 ? id : nil

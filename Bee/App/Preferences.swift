@@ -1,24 +1,94 @@
 import Foundation
 import Observation
 
-/// 用户设置，保存在 UserDefaults（~/Library/Preferences/com.morus.Bee.plist）。
-/// 完整设置项见 FEATURES §7，设置界面在 M3。
+/// 面板出现在哪块屏幕。
+enum PanelPlacement: String, CaseIterable, Identifiable {
+    case mouseScreen, activeWindowScreen, mainScreen
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .mouseScreen: "鼠标所在的显示器"
+        case .activeWindowScreen: "当前窗口所在的显示器"
+        case .mainScreen: "主显示器"
+        }
+    }
+}
+
+/// 面板里列出哪些窗口。
+/// 「仅当前桌面」目前就是实际行为（其他桌面的窗口要 M4 做 Space 识别后才拿得到），所以暂不提供。
+enum WindowScope: String, CaseIterable, Identifiable {
+    case all, currentDisplay
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .all: "所有显示器"
+        case .currentDisplay: "仅面板所在的显示器"
+        }
+    }
+}
+
+/// 用户设置，保存在 UserDefaults（~/Library/Preferences/com.morus.Bee.plist）。见 FEATURES §7。
 @Observable
 final class Preferences {
+    /// 任一设置变化后调用（主线程），用于把新值同步给不直接读设置的模块。
+    @ObservationIgnored var onChange: (() -> Void)?
+
     private enum Key {
         static let ignoreMouseHover = "ignoreMouseHover"
+        static let showDelayMs = "showDelayMs"
+        static let doubleCommandIntervalMs = "doubleCommandIntervalMs"
+        static let showMinimized = "showMinimized"
+        static let showHiddenApps = "showHiddenApps"
+        static let windowScope = "windowScope"
+        static let panelPlacement = "panelPlacement"
+        static let mnemonicHints = "mnemonicHints"
+        static let excludedBundleIDs = "excludedBundleIDs"
     }
+
+    private let defaults = UserDefaults.standard
 
     /// 开启后鼠标悬停不改变选中项（避免面板弹出在鼠标下方时误选），点击仍有效。
-    var ignoreMouseHover: Bool {
-        didSet { UserDefaults.standard.set(ignoreMouseHover, forKey: Key.ignoreMouseHover) }
-    }
+    var ignoreMouseHover: Bool { didSet { save(ignoreMouseHover, Key.ignoreMouseHover) } }
+    /// 呼出延迟：快速按下松开 ⌥Tab 时不显示面板，直接切换（避免闪烁）。
+    var showDelayMs: Int { didSet { save(showDelayMs, Key.showDelayMs) } }
+    /// 双击 ⌘ 的判定间隔。
+    var doubleCommandIntervalMs: Int { didSet { save(doubleCommandIntervalMs, Key.doubleCommandIntervalMs) } }
+    var showMinimized: Bool { didSet { save(showMinimized, Key.showMinimized) } }
+    var showHiddenApps: Bool { didSet { save(showHiddenApps, Key.showHiddenApps) } }
+    var windowScope: WindowScope { didSet { save(windowScope.rawValue, Key.windowScope) } }
+    var panelPlacement: PanelPlacement { didSet { save(panelPlacement.rawValue, Key.panelPlacement) } }
+    /// 角标优先使用应用名首字母（中文用拼音首字母）。
+    var mnemonicHints: Bool { didSet { save(mnemonicHints, Key.mnemonicHints) } }
+    /// 不出现在面板中的应用。
+    var excludedBundleIDs: [String] { didSet { save(excludedBundleIDs, Key.excludedBundleIDs) } }
 
-    /// 呼出延迟：快速按下松开 ⌥Tab 时不显示面板，直接切换（避免闪烁）。M3 做成可设置。
-    let showDelay: Duration = .milliseconds(100)
+    var showDelay: Duration { .milliseconds(showDelayMs) }
 
     init() {
-        UserDefaults.standard.register(defaults: [Key.ignoreMouseHover: true])
-        ignoreMouseHover = UserDefaults.standard.bool(forKey: Key.ignoreMouseHover)
+        defaults.register(defaults: [
+            Key.ignoreMouseHover: true,
+            Key.showDelayMs: 100,
+            Key.doubleCommandIntervalMs: 300,
+            Key.showMinimized: true,
+            Key.showHiddenApps: true,
+            Key.windowScope: WindowScope.all.rawValue,
+            Key.panelPlacement: PanelPlacement.mouseScreen.rawValue,
+            Key.mnemonicHints: true,
+            Key.excludedBundleIDs: [String](),
+        ])
+        ignoreMouseHover = defaults.bool(forKey: Key.ignoreMouseHover)
+        showDelayMs = defaults.integer(forKey: Key.showDelayMs)
+        doubleCommandIntervalMs = defaults.integer(forKey: Key.doubleCommandIntervalMs)
+        showMinimized = defaults.bool(forKey: Key.showMinimized)
+        showHiddenApps = defaults.bool(forKey: Key.showHiddenApps)
+        windowScope = WindowScope(rawValue: defaults.string(forKey: Key.windowScope) ?? "") ?? .all
+        panelPlacement = PanelPlacement(rawValue: defaults.string(forKey: Key.panelPlacement) ?? "") ?? .mouseScreen
+        mnemonicHints = defaults.bool(forKey: Key.mnemonicHints)
+        excludedBundleIDs = defaults.stringArray(forKey: Key.excludedBundleIDs) ?? []
+    }
+
+    private func save(_ value: Any, _ key: String) {
+        defaults.set(value, forKey: key)
+        onChange?()
     }
 }

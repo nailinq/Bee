@@ -15,6 +15,7 @@ final class AppState {
     @ObservationIgnored private let store = WindowStore()
     @ObservationIgnored private lazy var switcher = Switcher(store: store, prefs: prefs)
     @ObservationIgnored private var onboarding: OnboardingWindowController?
+    @ObservationIgnored private var settings: SettingsWindowController?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var storeStarted = false
     @ObservationIgnored private let log = Logger(subsystem: "com.morus.Bee", category: "App")
@@ -25,6 +26,8 @@ final class AppState {
 
         hotkey.onEvent = { [weak self] event in self?.handle(event) }
         switcher.onCaptureChange = { [weak self] capturing in self?.hotkey.isCapturing = capturing }
+        applyPreferences()
+        prefs.onChange = { [weak self] in self?.applyPreferences() }
         permissions.refresh()
         if !permissions.accessibility { showOnboarding() }
         syncListening()
@@ -43,6 +46,16 @@ final class AppState {
     func setPaused(_ paused: Bool) {
         isPaused = paused
         syncListening()
+    }
+
+    func showSettings() {
+        if settings == nil { settings = SettingsWindowController(prefs: prefs) }
+        settings?.show()
+    }
+
+    /// 把设置同步给不直接读设置的模块。其余设置由 Switcher 每次打开面板时读取。
+    private func applyPreferences() {
+        hotkey.setDoubleCommandInterval(milliseconds: prefs.doubleCommandIntervalMs)
     }
 
     func showOnboarding() {

@@ -31,6 +31,10 @@ final class HotkeyMonitor {
     private var commandTap = CommandTapDetector()
     private let log = Logger(subsystem: "com.morus.Bee", category: "Hotkey")
 
+    func setDoubleCommandInterval(milliseconds: Int) {
+        commandTap.interval = UInt64(milliseconds) * 1_000_000
+    }
+
     /// 需要辅助功能权限，否则返回 false。
     func start() -> Bool {
         guard tap == nil else { return true }
@@ -114,7 +118,8 @@ final class HotkeyMonitor {
 /// 识别「双击 ⌘」：300 ms 内两次单独按下并松开 ⌘（左右均可，可混按），
 /// 中间没有按其他键或其他修饰键，且每次按住不超过 300 ms。
 nonisolated struct CommandTapDetector {
-    static let interval: UInt64 = 300_000_000   // 纳秒；M3 设置界面中可调
+    /// 判定间隔（纳秒），设置里可调。
+    var interval: UInt64 = 300_000_000
 
     private var commandDown = false
     private var clean = false
@@ -132,16 +137,16 @@ nonisolated struct CommandTapDetector {
             commandDown = true
             clean = !othersHeld
             pressedAt = time
-            if let last = lastTapAt, time - last > Self.interval { lastTapAt = nil }
+            if let last = lastTapAt, time - last > interval { lastTapAt = nil }
             return false
         }
         if !down, commandDown {                       // 松开 ⌘
             commandDown = false
-            guard clean, time - pressedAt <= Self.interval else {
+            guard clean, time - pressedAt <= interval else {
                 lastTapAt = nil
                 return false
             }
-            if let last = lastTapAt, time - last <= Self.interval {
+            if let last = lastTapAt, time - last <= interval {
                 lastTapAt = nil
                 return true
             }

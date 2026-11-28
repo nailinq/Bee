@@ -2,17 +2,21 @@ import AppKit
 import ApplicationServices
 import SwiftUI
 
-/// Stick 模式下的动作（FEATURES §4）。M2 实现 w q m；h f 在 M3；p 待定。
+/// Stick 模式下的动作（FEATURES §4）。p 待定。
 enum WindowAction {
-    case close      // w
-    case quit       // q
-    case minimize   // m
+    case close        // w
+    case quit         // q
+    case minimize     // m
+    case hide         // h
+    case fullScreen   // f
 
     init?(key: Character) {
         switch key {
         case "w": self = .close
         case "q": self = .quit
         case "m": self = .minimize
+        case "h": self = .hide
+        case "f": self = .fullScreen
         default: return nil
         }
     }
@@ -22,6 +26,8 @@ enum WindowAction {
         case .close: "W"
         case .quit: "Q"
         case .minimize: "M"
+        case .hide: "H"
+        case .fullScreen: "F"
         }
     }
 
@@ -30,6 +36,8 @@ enum WindowAction {
         case .close: "关闭窗口"
         case .quit: "退出应用"
         case .minimize: "最小化 / 还原"
+        case .hide: "隐藏 / 显示应用"
+        case .fullScreen: "全屏切换"
         }
     }
 
@@ -39,6 +47,8 @@ enum WindowAction {
         case .close: .red
         case .quit: .orange
         case .minimize: .blue
+        case .hide: .purple
+        case .fullScreen: .green
         }
     }
 }
@@ -113,6 +123,22 @@ enum ActionRunner {
             if subrole == kAXDialogSubrole || subrole == kAXSystemDialogSubrole { return true }
             let children: [AXUIElement] = window.attribute(kAXChildrenAttribute) ?? []
             return children.contains { (($0.attribute(kAXRoleAttribute) as String?) == kAXSheetRole) }
+        }
+    }
+
+    /// 隐藏 ↔ 显示整个应用。
+    static func toggleHide(pid: pid_t) {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+        if app.isHidden { app.unhide() } else { app.hide() }
+    }
+
+    /// 全屏 ↔ 退出全屏。系统会切换到全屏窗口所在的新桌面，所以调用方应先切到该窗口。
+    static func toggleFullScreen(_ window: WindowInfo, after delay: Duration) {
+        let element = window.element
+        Task.detached(priority: .userInitiated) {
+            try? await Task.sleep(for: delay)   // 等窗口切到前台
+            let isFullScreen: Bool = element.attribute("AXFullScreen") ?? false
+            element.set("AXFullScreen", isFullScreen ? kCFBooleanFalse : kCFBooleanTrue)
         }
     }
 
