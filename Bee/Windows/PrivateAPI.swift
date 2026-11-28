@@ -1,5 +1,6 @@
 import ApplicationServices
 import Darwin
+import Foundation
 
 // 所有私有 API 集中在这里（CLAUDE.md 约定）。
 // 私有 API 没有官方文档，系统大版本更新后可能失效；每处都要有公开 API 的退路。
@@ -59,6 +60,128 @@ nonisolated enum SkyLight {
                 _ = post(&psn, buffer.baseAddress!)
             }
         }
+    }
+
+    private static func load<T>(_ path: String, _ symbol: String) -> T? {
+        guard let handle = dlopen(path, RTLD_LAZY), let pointer = dlsym(handle, symbol) else { return nil }
+        return unsafeBitCast(pointer, to: T.self)
+    }
+}
+
+// MARK: - 所有桌面（Space）上的窗口
+
+/// 辅助功能 API 的 kAXWindows 只返回**当前桌面**上的窗口（以及最小化窗口），
+/// 全屏窗口、其他桌面上的窗口都拿不到。这里分两步补齐（做法参考 AltTab）：
+/// 1. `snapshot`：用 WindowServer（CGS）私有函数列出所有桌面上的窗口 ID、所属进程、所在桌面；
+/// 2. `windowElements`：为这些窗口「暴力」构造 AX 对象——AX 对象本质是 (pid, 元素编号) 的令牌，
+///    逐个尝试编号 0..<1000，找出窗口 ID 对得上的那些。比较慢，所以只对缺少的窗口做，并且有缓存。
+nonisolated enum Spaces {
+    typealias SpaceID = UInt64
+
+    struct Snapshot: Sendable {
+        /// 每块显示器当前显示的桌面
+        let currentSpaces: Set<SpaceID>
+        /// 所有桌面上普通窗口层（layer 0）的窗口 → 所属进程
+        let windowOwners: [CGWindowID: pid_t]
+        /// 窗口 → 所在桌面（最小化窗口可能为空）
+        let windowSpaces: [CGWindowID: Set<SpaceID>]
+
+        func isOnCurrentSpace(_ id: CGWindowID) -> Bool {
+            guard let spaces = windowSpaces[id], !spaces.isEmpty else { return true }
+            return !spaces.isDisjoint(with: currentSpaces)
+        }
+    }
+
+    private typealias MainConnectionFn = @convention(c) () -> Int32
+    private typealias CopyManagedDisplaySpacesFn = @convention(c) (Int32) -> Unmanaged<CFArray>?
+    private typealias CopyWindowsWithOptionsAndTagsFn = @convention(c) (
+        Int32, Int32, CFArray, Int32, UnsafeMutablePointer<Int64>, UnsafeMutablePointer<Int64>
+    ) -> Unmanaged<CFArray>?
+    private typealias CopySpacesForWindowsFn = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private typealias CreateWithRemoteTokenFn = @convention(c) (CFData) -> Unmanaged<AXUIElement>?
+
+    private static let skyLightPath = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
+    private static let appServicesPath = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+
+    private static let mainConnection: MainConnectionFn? = load(skyLightPath, "CGSMainConnectionID")
+    private static let copyManagedDisplaySpaces: CopyManagedDisplaySpacesFn? = load(skyLightPath, "CGSCopyManagedDisplaySpaces")
+    private static let copyWindowsWithOptionsAndTags: CopyWindowsWithOptionsAndTagsFn? = load(skyLightPath, "CGSCopyWindowsWithOptionsAndTags")
+    private static let copySpacesForWindows: CopySpacesForWindowsFn? = load(skyLightPath, "CGSCopySpacesForWindows")
+    private static let createWithRemoteToken: CreateWithRemoteTokenFn? = load(appServicesPath, "_AXUIElementCreateWithRemoteToken")
+
+    /// 取不到（私有函数不存在）时返回 nil，调用方退回「只看当前桌面」。
+    static func snapshot() -> Snapshot? {
+        guard let mainConnection, let copyManagedDisplaySpaces, let copyWindowsWithOptionsAndTags,
+              let copySpacesForWindows
+        else { return nil }
+        let connection = mainConnection()
+
+        // 1. 所有桌面，及每块显示器当前的桌面
+        guard let displays = copyManagedDisplaySpaces(connection)?.takeRetainedValue() as? [[String: Any]] else { return nil }
+        var allSpaces: [SpaceID] = []
+        var current = Set<SpaceID>()
+        for display in displays {
+            for space in display["Spaces"] as? [[String: Any]] ?? [] {
+                if let id = (space["id64"] as? NSNumber)?.uint64Value { allSpaces.append(id) }
+            }
+            if let id = ((display["Current Space"] as? [String: Any])?["id64"] as? NSNumber)?.uint64Value {
+                current.insert(id)
+            }
+        }
+
+        // 2. 这些桌面上的所有窗口（选项 7 = 包括不可见 / 最小化的窗口）
+        var setTags: Int64 = 0
+        var clearTags: Int64 = 0
+        guard let ids = copyWindowsWithOptionsAndTags(connection, 0, allSpaces as CFArray, 7, &setTags, &clearTags)?
+            .takeRetainedValue() as? [NSNumber]
+        else { return nil }
+
+        // 3. 所属进程和层级。注意这个函数要的是原始 CGWindowID 数组，不能传 NSNumber 数组。
+        let rawIDs = CFArrayCreateMutable(nil, ids.count, nil)!
+        for id in ids { CFArrayAppendValue(rawIDs, UnsafeRawPointer(bitPattern: UInt(id.uint32Value))) }
+        let descriptions = CGWindowListCreateDescriptionFromArray(rawIDs) as? [[String: Any]] ?? []
+        var owners: [CGWindowID: pid_t] = [:]
+        for info in descriptions where (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 {
+            guard let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+            else { continue }
+            owners[id] = pid
+        }
+
+        // 4. 每个窗口所在的桌面（掩码 7 = 所有类型的桌面）
+        var spaces: [CGWindowID: Set<SpaceID>] = [:]
+        for id in owners.keys {
+            let result = copySpacesForWindows(connection, 7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue() as? [NSNumber]
+            spaces[id] = Set((result ?? []).map(\.uint64Value))
+        }
+        return Snapshot(currentSpaces: current, windowOwners: owners, windowSpaces: spaces)
+    }
+
+    /// 为指定进程的这些窗口构造 AX 对象（暴力枚举元素编号）。找到全部即提前结束。
+    static func windowElements(pid: pid_t, wanted: Set<CGWindowID>) -> [CGWindowID: AXUIElement] {
+        guard let createWithRemoteToken, !wanted.isEmpty else { return [:] }
+        // 令牌格式（20 字节）：pid(4) | 0(4) | "coco"(4) | 元素编号(8)
+        var token = Data(count: 20)
+        token.replaceSubrange(0..<4, with: withUnsafeBytes(of: pid) { Data($0) })
+        token.replaceSubrange(4..<8, with: withUnsafeBytes(of: Int32(0)) { Data($0) })
+        token.replaceSubrange(8..<12, with: withUnsafeBytes(of: Int32(0x636F_636F)) { Data($0) })
+
+        var found: [CGWindowID: AXUIElement] = [:]
+        for elementID: UInt64 in 0..<1000 {
+            token.replaceSubrange(12..<20, with: withUnsafeBytes(of: elementID) { Data($0) })
+            guard let element = createWithRemoteToken(token as CFData)?.takeRetainedValue() else { continue }
+            AXUIElementSetMessagingTimeout(element, 0.1)   // 每次尝试都很短，应用卡住时不拖太久
+            var value: CFTypeRef?
+            let error = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value)
+            if error == .cannotComplete { break }   // 应用无响应，放弃
+            guard error == .success, let subrole = value as? String,
+                  subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole,
+                  let id = element.windowID, wanted.contains(id)
+            else { continue }
+            found[id] = element
+            if found.count == wanted.count { break }
+        }
+        return found
     }
 
     private static func load<T>(_ path: String, _ symbol: String) -> T? {

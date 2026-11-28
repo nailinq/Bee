@@ -281,7 +281,7 @@ final class Switcher {
             return
         }
 
-        updatePanel()
+        updatePanel(animated: true)
         store.scheduleRefresh()
     }
 
@@ -315,7 +315,7 @@ final class Switcher {
 
         items = merged
         selected = merged.firstIndex { $0.id == selectedID } ?? min(selected, max(merged.count - 1, 0))
-        updatePanel()
+        updatePanel(animated: true)
     }
 
     // MARK: - 设置相关
@@ -325,6 +325,7 @@ final class Switcher {
         if !prefs.showMinimized, window.isMinimized { return false }
         if !prefs.showHiddenApps, window.isAppHidden { return false }
         if let id = window.bundleID, prefs.excludedBundleIDs.contains(id) { return false }
+        if prefs.windowScope == .currentSpace, !window.isOnCurrentSpace { return false }
         if prefs.windowScope == .currentDisplay, let screen = sessionScreen, let frame = window.frame,
            Screens.containing(quartzRect: frame) != screen {
             return false
@@ -375,7 +376,7 @@ final class Switcher {
         panel.update(selected: selected, state: panelState)
     }
 
-    private func updatePanel() {
+    private func updatePanel(animated: Bool = false) {
         panel.update(
             items: items.map { window in
                 SwitcherItem(
@@ -388,7 +389,8 @@ final class Switcher {
                 )
             },
             selected: selected,
-            state: panelState
+            state: panelState,
+            animated: animated
         )
     }
 }

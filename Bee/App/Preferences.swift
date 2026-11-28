@@ -15,13 +15,13 @@ enum PanelPlacement: String, CaseIterable, Identifiable {
 }
 
 /// 面板里列出哪些窗口。
-/// 「仅当前桌面」目前就是实际行为（其他桌面的窗口要 M4 做 Space 识别后才拿得到），所以暂不提供。
 enum WindowScope: String, CaseIterable, Identifiable {
-    case all, currentDisplay
+    case all, currentSpace, currentDisplay
     var id: Self { self }
     var title: String {
         switch self {
-        case .all: "所有显示器"
+        case .all: "所有窗口（含其他桌面和全屏）"
+        case .currentSpace: "仅当前桌面"
         case .currentDisplay: "仅面板所在的显示器"
         }
     }

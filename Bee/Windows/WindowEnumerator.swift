@@ -13,6 +13,8 @@ nonisolated struct WindowInfo: Identifiable, @unchecked Sendable {   // AXUIElem
     let frame: CGRect?
     let isMinimized: Bool
     let isAppHidden: Bool
+    /// 是否在当前桌面上（最小化窗口算在当前桌面）
+    let isOnCurrentSpace: Bool
 
     var displayTitle: String { title.isEmpty ? appName : title }
 }
@@ -25,25 +27,78 @@ nonisolated struct AppRef: Sendable {
     let isHidden: Bool
 }
 
-/// 通过辅助功能 API 枚举窗口。所有方法可在后台线程调用。
+/// 一次枚举的输入与输出，用来在多次枚举之间缓存「其他桌面上的窗口」的 AX 对象。
+nonisolated struct EnumerationCache: @unchecked Sendable {
+    /// 上次已经拿到的窗口 AX 对象（含其他桌面的），优先复用，避免重复暴力查找。
+    var knownElements: [CGWindowID: AXUIElement] = [:]
+    /// 查找过但找不到对应 AX 对象的窗口（多半是应用的内部窗口），暂不重试。
+    var unresolvable: Set<CGWindowID> = []
+}
+
+nonisolated struct EnumerationResult: @unchecked Sendable {
+    var windows: [WindowInfo] = []
+    /// 本次新发现找不到 AX 对象的窗口
+    var unresolvable: Set<CGWindowID> = []
+}
+
+/// 枚举窗口。所有方法可在后台线程调用。
 ///
-/// 已知限制：AX 只返回**当前桌面（Space）**上的窗口和最小化窗口，
-/// 其他桌面上的窗口要用私有 API 才能拿到（FEATURES §1「识别窗口所在 Space」）。
+/// 当前桌面的窗口用公开的 AX API（kAXWindows）；其他桌面（含全屏）的窗口由 `Spaces` 私有 API 补齐。
+/// 私有 API 不可用时退回只看当前桌面。
 nonisolated enum WindowEnumerator {
     /// `observers` 中有对应应用的，顺便给每个窗口注册窗口级通知（关闭、改标题、最小化）。
-    static func enumerate(apps: [AppRef], observers: [pid_t: AppWindowObserver] = [:]) -> [WindowInfo] {
-        apps.flatMap { windows(of: $0, observer: observers[$0.pid]) }
+    static func enumerate(
+        apps: [AppRef],
+        observers: [pid_t: AppWindowObserver] = [:],
+        cache: EnumerationCache = EnumerationCache()
+    ) -> EnumerationResult {
+        let snapshot = Spaces.snapshot()
+        var result = EnumerationResult()
+        for app in apps {
+            result.windows += windows(of: app, observer: observers[app.pid], snapshot: snapshot,
+                                      cache: cache, unresolvable: &result.unresolvable)
+        }
+        return result
     }
 
-    private static func windows(of app: AppRef, observer: AppWindowObserver?) -> [WindowInfo] {
+    private static func windows(
+        of app: AppRef,
+        observer: AppWindowObserver?,
+        snapshot: Spaces.Snapshot?,
+        cache: EnumerationCache,
+        unresolvable: inout Set<CGWindowID>
+    ) -> [WindowInfo] {
+        // 1. 当前桌面：公开 API
+        var elements: [CGWindowID: AXUIElement] = [:]
         let appElement = AXUIElementCreateApplication(app.pid)
-        guard let elements: [AXUIElement] = appElement.attribute(kAXWindowsAttribute) else { return [] }
-        return elements.compactMap { element in
+        for element in appElement.attribute(kAXWindowsAttribute, as: [AXUIElement].self) ?? [] {
             // 只要普通窗口和对话框；排除浮动面板、工具条、菜单等。
             let subrole: String? = element.attribute(kAXSubroleAttribute)
             guard subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole,
                   let id = element.windowID
-            else { return nil }
+            else { continue }
+            elements[id] = element
+        }
+
+        // 2. 其他桌面：先复用缓存的 AX 对象，仍缺的再暴力查找
+        if let snapshot {
+            let offSpace = Set(snapshot.windowOwners.filter { $0.value == app.pid }.keys).subtracting(elements.keys)
+            var missing = Set<CGWindowID>()
+            for id in offSpace {
+                if let element = cache.knownElements[id], (element.attribute(kAXRoleAttribute) as String?) != nil {
+                    elements[id] = element
+                } else if !cache.unresolvable.contains(id) {
+                    missing.insert(id)
+                }
+            }
+            if !missing.isEmpty {
+                let found = Spaces.windowElements(pid: app.pid, wanted: missing)
+                elements.merge(found) { current, _ in current }
+                unresolvable.formUnion(missing.subtracting(found.keys))
+            }
+        }
+
+        return elements.map { id, element in
             observer?.watch(window: element)
             return WindowInfo(
                 id: id,
@@ -54,7 +109,8 @@ nonisolated enum WindowEnumerator {
                 title: element.attribute(kAXTitleAttribute) ?? "",
                 frame: element.frame,
                 isMinimized: element.attribute(kAXMinimizedAttribute) ?? false,
-                isAppHidden: app.isHidden
+                isAppHidden: app.isHidden,
+                isOnCurrentSpace: snapshot?.isOnCurrentSpace(id) ?? true
             )
         }
     }

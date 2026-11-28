@@ -50,6 +50,7 @@ xcodebuild -scheme Bee -configuration Debug test           # 测试（需先添�
 - **按键用 `keyCode` 识别**，不要用 `characters`（按住 ⌥ 时字符会变）。
 - 截图使用 ScreenCaptureKit，`CGWindowListCreateImage` 已废弃。
 - 窗口 ID 与 AX 窗口对象的对应关系需要私有函数 `_AXUIElementGetWindow`；跨 Space 操作需要私有 CGS/SkyLight API。私有 API 全部集中在 `Bee/Windows/PrivateAPI.swift`，注明用途，并且每处都要有公开 API 的退路。SkyLight 函数用 dlsym 运行时加载，不在项目里链接私有框架。
+- **其他桌面（含全屏）的窗口**：AX 的 kAXWindows 只返回当前桌面的窗口，其他桌面的由 `Spaces`（PrivateAPI.swift）补齐——CGS 列窗口 + 暴力构造 AX 对象。暴力查找较慢，`WindowStore` 用 `EnumerationCache` 缓存已找到的对象和找不到的窗口，不要绕过缓存。
 - **切换到某个窗口必须用 SkyLight**（`SkyLight.focus`）：公开 API 只能激活整个应用，会把同一应用的其他窗口一起提到前面。开源项目 AltTab 是很好的参考。
 
 ## 关键设计约定（不要违反）

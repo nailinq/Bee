@@ -27,6 +27,9 @@ final class WindowStore {
     private var nextStamp = 1
     private var seeded = false
 
+    /// 查找过但找不到 AX 对象的其他桌面窗口 → 记录时间。60 秒后过期重试（窗口可能刚创建还没准备好）。
+    private var unresolvable: [CGWindowID: ContinuousClock.Instant] = [:]
+
     private var icons: [pid_t: NSImage] = [:]
     private let log = Logger(subsystem: "com.morus.Bee", category: "Windows")
 
@@ -79,6 +82,7 @@ final class WindowStore {
         let apps = runningApps()
         for app in apps where observers[app.pid] == nil { ensureObserver(app.pid) }
         let started = Dictionary(uniqueKeysWithValues: apps.map { ($0.pid, bumpVersion($0.pid)) })
+        let cache = enumerationCache()
 
         Task { [weak self] in
             let clock = ContinuousClock()
@@ -86,11 +90,12 @@ final class WindowStore {
             let result = await Task.detached(priority: .userInitiated) {
                 // 不在这里注册窗口级通知：单应用刷新会做（监听器建立时、新窗口出现时），
                 // 全量刷新每次打开面板都会跑，重复注册是浪费。
-                WindowEnumerator.enumerate(apps: apps)
+                WindowEnumerator.enumerate(apps: apps, cache: cache)
             }.value
             guard let self else { return }
+            self.noteUnresolvable(result.unresolvable)
 
-            let grouped = Dictionary(grouping: result, by: \.pid)
+            let grouped = Dictionary(grouping: result.windows, by: \.pid)
             for app in apps where self.versions[app.pid] == started[app.pid] {
                 self.windowsByPID[app.pid] = grouped[app.pid] ?? []
             }
@@ -99,7 +104,7 @@ final class WindowStore {
             }
             self.seedStampsIfNeeded()
             self.pruneStamps()
-            self.log.debug("full refresh: \(result.count) windows in \((clock.now - begin).milliseconds) ms")
+            self.log.debug("full refresh: \(result.windows.count) windows in \((clock.now - begin).milliseconds) ms")
             self.onChange?()
         }
     }
@@ -125,13 +130,16 @@ final class WindowStore {
         let ref = AppRef(pid: pid, name: app.localizedName ?? "", bundleID: app.bundleIdentifier, isHidden: app.isHidden)
         let version = bumpVersion(pid)
         let observers = self.observers[pid].map { [pid: $0] } ?? [:]
+        let cache = enumerationCache()
 
         Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                WindowEnumerator.enumerate(apps: [ref], observers: observers)
+                WindowEnumerator.enumerate(apps: [ref], observers: observers, cache: cache)
             }.value
-            guard let self, self.versions[pid] == version else { return }
-            self.windowsByPID[pid] = result
+            guard let self else { return }
+            self.noteUnresolvable(result.unresolvable)
+            guard self.versions[pid] == version else { return }
+            self.windowsByPID[pid] = result.windows
             self.onChange?()
         }
     }
@@ -142,6 +150,21 @@ final class WindowStore {
         observers.removeValue(forKey: pid)?.detach()
         icons[pid] = nil
         if windowsByPID.removeValue(forKey: pid) != nil, notify { onChange?() }
+    }
+
+    /// 已知的 AX 对象（含其他桌面的窗口）和暂不重试的窗口，交给后台枚举复用。
+    private func enumerationCache() -> EnumerationCache {
+        let now = ContinuousClock.now
+        unresolvable = unresolvable.filter { now - $0.value < .seconds(60) }
+        return EnumerationCache(
+            knownElements: Dictionary(windows.map { ($0.id, $0.element) }, uniquingKeysWith: { a, _ in a }),
+            unresolvable: Set(unresolvable.keys)
+        )
+    }
+
+    private func noteUnresolvable(_ ids: Set<CGWindowID>) {
+        let now = ContinuousClock.now
+        for id in ids { unresolvable[id] = now }
     }
 
     @discardableResult

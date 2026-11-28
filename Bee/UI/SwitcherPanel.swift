@@ -30,6 +30,9 @@ final class SwitcherPanel {
     /// 面板显示在哪块屏幕（每次会话开始时由 Switcher 设置）。
     var targetScreen: NSScreen?
 
+    private static let fadeDuration = 0.2
+    private var relayoutTask: Task<Void, Never>?
+
     private let panel: NSPanel
     private let model = SwitcherModel()
 
@@ -56,11 +59,26 @@ final class SwitcherPanel {
         model.onClick = { [weak self] in self?.onClick?($0) }
     }
 
-    func update(items: [SwitcherItem], selected: Int, state: SwitcherPanelState) {
-        model.items = items
-        model.selected = selected
-        model.state = state
-        layout(on: panel.isVisible ? panel.screen : targetScreen ?? Screens.withMouse())
+    /// - Parameter animated: 为 true 时，被移除的项淡出、新增的项淡入；面板等动画结束后再调整大小。
+    func update(items: [SwitcherItem], selected: Int, state: SwitcherPanelState, animated: Bool = false) {
+        relayoutTask?.cancel()
+        guard animated, panel.isVisible else {
+            model.items = items
+            model.selected = selected
+            model.state = state
+            layout(on: panel.isVisible ? panel.screen : targetScreen ?? Screens.withMouse())
+            return
+        }
+        withAnimation(.easeOut(duration: Self.fadeDuration)) {
+            model.items = items
+            model.selected = selected
+            model.state = state
+        }
+        relayoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.fadeDuration))
+            guard let self, !Task.isCancelled else { return }
+            self.layout(on: self.panel.screen)
+        }
     }
 
     /// 只更新选中项和状态（列表不变）。
@@ -153,6 +171,7 @@ private struct SwitcherView: View {
                     ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
                         ItemView(item: item, isSelected: index == model.selected, state: model.state)
                             .id(item.id)
+                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
                             .onHover { inside in if inside { model.onHover(index) } }
                             .onTapGesture { model.onClick(index) }
                     }
