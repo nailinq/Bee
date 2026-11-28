@@ -24,6 +24,9 @@ enum WindowPresenter {
         }
         openWindows.insert(id)
         NSApp.setActivationPolicy(.regular)
+        // LSUIElement 应用运行时切到 regular，Dock 不会自己加载图标（显示空白），要显式交给它。
+        // 从 bundle 取系统解析好的图标（含 Icon Composer 的液态玻璃渲染）。
+        NSApp.applicationIconImage = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
 
         // 切换 activation policy 也要到下一轮 RunLoop 才生效，正好一起推迟。
         RunLoop.main.perform(inModes: [.default]) {
