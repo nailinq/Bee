@@ -1,23 +1,30 @@
 import AppKit
+import ApplicationServices
 import Observation
 import os
 
-/// 应用的总控：持有权限状态、全局快捷键监听和面板，负责把它们连起来。
+/// 应用的总控：持有权限状态、设置、窗口缓存、全局快捷键监听和切换器，负责把它们连起来。
 @Observable
 final class AppState {
     let permissions = Permissions()
+    let prefs = Preferences()
     private(set) var isPaused = false
     private(set) var isListening = false
-    private(set) var triggerCount = 0
 
     @ObservationIgnored private let hotkey = HotkeyMonitor()
-    @ObservationIgnored private let hud = HUDPanel()
+    @ObservationIgnored private let store = WindowStore()
+    @ObservationIgnored private lazy var switcher = Switcher(store: store, prefs: prefs)
     @ObservationIgnored private var onboarding: OnboardingWindowController?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var storeStarted = false
     @ObservationIgnored private let log = Logger(subsystem: "com.morus.Bee", category: "App")
 
     func start() {
+        // 所有 AX 调用最多等 1 秒，避免卡住的应用拖死 Bee。
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
+
         hotkey.onEvent = { [weak self] event in self?.handle(event) }
+        switcher.endSession = { [weak self] in self?.hotkey.endSession() }
         permissions.refresh()
         if !permissions.accessibility { showOnboarding() }
         syncListening()
@@ -45,13 +52,19 @@ final class AppState {
 
     /// 根据「是否有权限、是否暂停」启动或停止全局监听。
     private func syncListening() {
+        // 窗口枚举也依赖辅助功能权限，授权后才开始。
+        if permissions.accessibility, !storeStarted {
+            storeStarted = true
+            store.start()
+        }
+
         let shouldListen = permissions.accessibility && !isPaused
         if shouldListen, !hotkey.isRunning {
             isListening = hotkey.start()
             log.info("hotkey tap started: \(self.isListening)")
         } else if !shouldListen, hotkey.isRunning {
             hotkey.stop()
-            hud.hide()
+            switcher.cancel()
             isListening = false
             log.info("hotkey tap stopped")
         }
@@ -59,11 +72,10 @@ final class AppState {
 
     private func handle(_ event: HotkeyEvent) {
         switch event {
-        case .trigger(let reverse):
-            triggerCount += 1
-            hud.show(count: triggerCount, reverse: reverse)
-        case .modifierReleased, .cancel:
-            hud.hide()
+        case .trigger(let reverse): switcher.trigger(reverse: reverse)
+        case .key(let keyCode): switcher.handleKey(keyCode)
+        case .modifierReleased: switcher.confirm()
+        case .cancel: switcher.cancel()
         }
     }
 }

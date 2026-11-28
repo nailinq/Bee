@@ -11,6 +11,11 @@ struct MenuBarContent: View {
             set: { state.setPaused($0) }
         ))
 
+        Toggle("忽略鼠标悬停", isOn: Binding(
+            get: { state.prefs.ignoreMouseHover },
+            set: { state.prefs.ignoreMouseHover = $0 }
+        ))
+
         Button("权限设置…") { state.showOnboarding() }
 
         Divider()

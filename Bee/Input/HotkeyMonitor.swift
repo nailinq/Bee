@@ -8,12 +8,8 @@ enum HotkeyEvent {
     case modifierReleased
     /// 会话中按了 Esc
     case cancel
-}
-
-/// 物理按键码。一律用 keyCode 判断按键，不用字符（按住 ⌥ 时字符会变）。
-enum KeyCode {
-    static let tab: Int64 = 48
-    static let escape: Int64 = 53
+    /// 会话中按下的其他键（角标、方向键、回车……），已被拦截
+    case key(Int64)
 }
 
 /// 全局键盘监听（CGEventTap）。
@@ -55,6 +51,11 @@ final class HotkeyMonitor {
         return true
     }
 
+    /// 提前结束会话（如按角标已完成切换），之后的按键不再拦截。
+    func endSession() {
+        sessionActive = false
+    }
+
     func stop() {
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
@@ -93,12 +94,15 @@ final class HotkeyMonitor {
             }
 
             if sessionActive {
-                if keyCode == KeyCode.escape, isKeyDown {
-                    sessionActive = false
-                    onEvent?(.cancel)
+                if isKeyDown {
+                    if keyCode == KeyCode.escape {
+                        sessionActive = false
+                        onEvent?(.cancel)
+                    } else {
+                        onEvent?(.key(keyCode))
+                    }
                 }
-                // M1 起会话中的其他按键（角标、方向键）在这里处理；M0 先全部吞掉，避免误输入。
-                return nil
+                return nil   // 会话中的按键全部吞掉，避免输入到当前应用
             }
             return pass
 

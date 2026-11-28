@@ -38,6 +38,9 @@ xcodebuild -scheme Bee -configuration Debug test           # 测试（需先添�
 | `UI/` | 面板（NSPanel + SwiftUI）、液态玻璃、设置界面 |
 
 纯逻辑（角标分配、状态机、搜索匹配）不要依赖系统 API，便于单元测试。
+目前还没有测试 target（添加需要在 Xcode 里操作）。在那之前，纯逻辑文件可以和一个临时的 `main.swift` 一起用 `swiftc` 在 scratchpad 里编译运行来验证。
+
+我（Claude）用命令行构建出来的 Bee 没有辅助功能权限（权限授给的是用户在 Xcode 里运行的那份），所以涉及窗口和按键的行为只能请用户实际测试。
 
 ## 必须知道的 macOS 约束
 
@@ -59,3 +62,9 @@ xcodebuild -scheme Bee -configuration Debug test           # 测试（需先添�
 - 一个字母要么是单字母角标，要么是双字母前缀，不能两者兼任。
 - Stick 模式中跳转到窗口后退出 Stick 模式；执行动作后面板保持。
 - 液态玻璃：SwiftUI 用 `.glassEffect()`，AppKit 用 `NSGlassEffectView`。
+
+
+
+## 修改约束
+- 等用户说开始再动手
+- 单人开发，直接提交到main
