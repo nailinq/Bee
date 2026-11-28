@@ -75,6 +75,7 @@ final class AppState {
         case .trigger(let reverse): switcher.trigger(reverse: reverse)
         case .key(let keyCode, let shift): switcher.handleKey(keyCode, shift: shift)
         case .optionReleased: switcher.optionReleased()
+        case .doubleCommand: switcher.toggleStick()
         }
     }
 }

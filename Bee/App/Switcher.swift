@@ -63,6 +63,15 @@ final class Switcher {
         }
     }
 
+    /// 双击 ⌘：直接以 Stick 模式打开面板；已打开时关闭。
+    func toggleStick() {
+        if isOpen {
+            close()
+        } else {
+            begin(reverse: false, stick: true)
+        }
+    }
+
     func optionReleased() {
         optionHeld = false
         if isOpen, mode == .switching { jump(to: selected) }
@@ -140,12 +149,12 @@ final class Switcher {
 
     // MARK: - 会话
 
-    private func begin(reverse: Bool) {
+    private func begin(reverse: Bool, stick: Bool = false) {
         let clock = ContinuousClock()
         let started = clock.now
         isOpen = true
         mode = .switching
-        optionHeld = true
+        optionHeld = !stick   // 双击 ⌘ 打开时没有按着 ⌥
         action = nil
         pendingPrefix = nil
         removed = []
@@ -164,6 +173,12 @@ final class Switcher {
         updatePanel()
         // 性能目标（FEATURES §8）：准备耗时 < 50 ms。呼出延迟是有意等待，不计入。
         log.info("session prepared: \(self.items.count) windows in \((clock.now - started).milliseconds) ms")
+
+        if stick {
+            enterStick()   // 立即显示，不经过呼出延迟
+            store.refresh()
+            return
+        }
 
         showTask = Task { [weak self] in
             guard let self else { return }

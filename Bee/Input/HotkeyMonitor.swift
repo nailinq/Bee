@@ -8,6 +8,8 @@ enum HotkeyEvent {
     case optionReleased
     /// 拦截模式下按下的键（角标、动作键、方向键、Esc……）
     case key(Int64, shift: Bool)
+    /// 双击 ⌘（单独按下松开两次，中间没有其他键）
+    case doubleCommand
 }
 
 /// 全局键盘监听（CGEventTap）。
@@ -26,6 +28,7 @@ final class HotkeyMonitor {
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var optionDown = false
+    private var commandTap = CommandTapDetector()
     private let log = Logger(subsystem: "com.morus.Bee", category: "Hotkey")
 
     /// 需要辅助功能权限，否则返回 false。
@@ -75,7 +78,8 @@ final class HotkeyMonitor {
             let down = event.flags.contains(.maskAlternate)
             if optionDown, !down { onEvent?(.optionReleased) }
             optionDown = down
-            return pass
+            if commandTap.flagsChanged(event.flags, at: event.timestamp) { onEvent?(.doubleCommand) }
+            return pass   // 修饰键本身不拦截，单独按 ⌘ 对应用没有作用
 
         case .keyDown, .keyUp:
             // Bee 自己合成的按键（如兜底关闭窗口的 ⌘W）直接放行。
@@ -83,6 +87,7 @@ final class HotkeyMonitor {
 
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             let isKeyDown = type == .keyDown
+            if isKeyDown { commandTap.otherKeyPressed() }   // ⌘C、⌘V 等组合键不算双击
             let shift = event.flags.contains(.maskShift)
 
             if keyCode == KeyCode.tab, Self.isOptionOnly(event.flags) {
@@ -103,6 +108,56 @@ final class HotkeyMonitor {
     /// 按着 ⌥（可以带 ⇧），但没有按 ⌘ / ⌃。
     private static func isOptionOnly(_ flags: CGEventFlags) -> Bool {
         flags.contains(.maskAlternate) && !flags.contains(.maskCommand) && !flags.contains(.maskControl)
+    }
+}
+
+/// 识别「双击 ⌘」：300 ms 内两次单独按下并松开 ⌘（左右均可，可混按），
+/// 中间没有按其他键或其他修饰键，且每次按住不超过 300 ms。
+nonisolated struct CommandTapDetector {
+    static let interval: UInt64 = 300_000_000   // 纳秒；M3 设置界面中可调
+
+    private var commandDown = false
+    private var clean = false
+    private var pressedAt: UInt64 = 0
+    private var lastTapAt: UInt64?
+
+    private static let otherModifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskSecondaryFn]
+
+    /// 返回 true 表示刚完成一次双击。
+    mutating func flagsChanged(_ flags: CGEventFlags, at time: UInt64) -> Bool {
+        let down = flags.contains(.maskCommand)
+        let othersHeld = !flags.isDisjoint(with: Self.otherModifiers)
+
+        if down, !commandDown {                       // 按下 ⌘
+            commandDown = true
+            clean = !othersHeld
+            pressedAt = time
+            if let last = lastTapAt, time - last > Self.interval { lastTapAt = nil }
+            return false
+        }
+        if !down, commandDown {                       // 松开 ⌘
+            commandDown = false
+            guard clean, time - pressedAt <= Self.interval else {
+                lastTapAt = nil
+                return false
+            }
+            if let last = lastTapAt, time - last <= Self.interval {
+                lastTapAt = nil
+                return true
+            }
+            lastTapAt = time
+            return false
+        }
+        if othersHeld {                               // ⌘ 按着时又按了其他修饰键
+            clean = false
+            lastTapAt = nil
+        }
+        return false
+    }
+
+    mutating func otherKeyPressed() {
+        clean = false
+        lastTapAt = nil
     }
 }
 
