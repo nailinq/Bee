@@ -48,13 +48,20 @@ final class WindowStore {
             })
         }
         observe(NSWorkspace.didLaunchApplicationNotification) { store, pid in
+            guard store.isRegularApp(pid) else { return }
             store.ensureObserver(pid)
             store.scheduleRefresh(pid: pid)
         }
         observe(NSWorkspace.didTerminateApplicationNotification) { store, pid in store.removeApp(pid) }
         observe(NSWorkspace.didActivateApplicationNotification) { store, pid in store.noteAppActivated(pid) }
-        observe(NSWorkspace.didHideApplicationNotification) { store, pid in store.scheduleRefresh(pid: pid) }
-        observe(NSWorkspace.didUnhideApplicationNotification) { store, pid in store.scheduleRefresh(pid: pid) }
+        observe(NSWorkspace.didHideApplicationNotification) { store, pid in
+            guard store.isRegularApp(pid) || store.isTracked(pid) else { return }
+            store.scheduleRefresh(pid: pid)
+        }
+        observe(NSWorkspace.didUnhideApplicationNotification) { store, pid in
+            guard store.isRegularApp(pid) || store.isTracked(pid) else { return }
+            store.scheduleRefresh(pid: pid)
+        }
 
         workspaceObservers.append(center.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
@@ -79,9 +86,11 @@ final class WindowStore {
 
     /// 全量刷新：重新读取所有应用的窗口。用于启动、切换桌面、打开面板时兜底。
     func refresh() {
-        let apps = runningApps()
-        for app in apps where observers[app.pid] == nil { ensureObserver(app.pid) }
-        let started = Dictionary(uniqueKeysWithValues: apps.map { ($0.pid, bumpVersion($0.pid)) })
+        let (requiredApps, candidateAccessories) = runningApps()
+        for app in requiredApps where !app.isAccessory && observers[app.pid] == nil { ensureObserver(app.pid) }
+        let started = Dictionary(uniqueKeysWithValues: requiredApps.map { ($0.pid, bumpVersion($0.pid)) })
+        // 候选 .accessory 应用先不递增版本，避免误伤并发中的单应用刷新。
+        let candidateVersions = Dictionary(uniqueKeysWithValues: candidateAccessories.map { ($0.pid, versions[$0.pid, default: 0]) })
         let cache = enumerationCache()
 
         Task { [weak self] in
@@ -90,16 +99,34 @@ final class WindowStore {
             let result = await Task.detached(priority: .userInitiated) {
                 // 不在这里注册窗口级通知：单应用刷新会做（监听器建立时、新窗口出现时），
                 // 全量刷新每次打开面板都会跑，重复注册是浪费。
-                WindowEnumerator.enumerate(apps: apps, cache: cache)
+                WindowEnumerator.enumerate(apps: requiredApps, accessoryCandidates: candidateAccessories, cache: cache)
             }.value
             guard let self else { return }
             self.noteUnresolvable(result.unresolvable)
 
             let grouped = Dictionary(grouping: result.windows, by: \.pid)
-            for app in apps where self.versions[app.pid] == started[app.pid] {
-                self.windowsByPID[app.pid] = grouped[app.pid] ?? []
+            for app in requiredApps where self.versions[app.pid] == started[app.pid] {
+                let list = grouped[app.pid] ?? []
+                if app.isAccessory, list.isEmpty {
+                    // 菜单栏应用的所有窗口都关闭了：回收缓存和监听器。
+                    self.removeApp(app.pid, notify: false)
+                } else {
+                    self.windowsByPID[app.pid] = list
+                    if app.isAccessory, self.observers[app.pid] == nil {
+                        self.ensureObserver(app.pid)
+                    }
+                }
             }
-            for pid in self.windowsByPID.keys where !Self.isRunning(pid) {
+            for app in candidateAccessories
+                where result.checkedPIDs.contains(app.pid) && self.versions[app.pid, default: 0] == candidateVersions[app.pid]
+            {
+                let list = grouped[app.pid] ?? []
+                if !list.isEmpty {
+                    self.windowsByPID[app.pid] = list
+                    self.ensureObserver(app.pid)
+                }
+            }
+            for pid in Array(self.windowsByPID.keys) where !Self.isRunning(pid) {
                 self.removeApp(pid, notify: false)
             }
             self.seedStampsIfNeeded()
@@ -122,12 +149,11 @@ final class WindowStore {
     private func refreshApp(_ pid: pid_t) {
         appRefreshTasks[pid] = nil
         guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
-              app.activationPolicy == .regular
+              let ref = makeAppRef(app)
         else {
             removeApp(pid)
             return
         }
-        let ref = AppRef(pid: pid, name: app.localizedName ?? "", bundleID: app.bundleIdentifier, isHidden: app.isHidden)
         let version = bumpVersion(pid)
         let observers = self.observers[pid].map { [pid: $0] } ?? [:]
         let cache = enumerationCache()
@@ -139,7 +165,14 @@ final class WindowStore {
             guard let self else { return }
             self.noteUnresolvable(result.unresolvable)
             guard self.versions[pid] == version else { return }
+            if ref.isAccessory, result.windows.isEmpty {
+                self.removeApp(pid)
+                return
+            }
             self.windowsByPID[pid] = result.windows
+            if ref.isAccessory, self.observers[pid] == nil {
+                self.ensureObserver(pid)
+            }
             self.onChange?()
         }
     }
@@ -231,7 +264,13 @@ final class WindowStore {
     }
 
     /// 切换到某个应用：它的焦点窗口没变，不会有 AX 焦点通知，所以主动查询。
+    /// 若激活的是尚未追踪的 `.accessory` 应用（例如刚打开 Bob 的设置窗口），顺便刷新一次缓存。
     private func noteAppActivated(_ pid: pid_t) {
+        if let app = NSRunningApplication(processIdentifier: pid),
+           let ref = makeAppRef(app), ref.isAccessory, !isTracked(pid)
+        {
+            scheduleRefresh(pid: pid)
+        }
         let stamp = takeStamp()
         Task { [weak self] in
             let id = await Task.detached(priority: .userInitiated) { () -> CGWindowID? in
@@ -307,11 +346,57 @@ final class WindowStore {
         return icon
     }
 
-    private func runningApps() -> [AppRef] {
+    /// 返回 (必查应用, 候选菜单栏应用)：
+    /// - 必查：所有 `.regular` 应用 + 已在追踪中的 `.accessory` 应用（避免隐藏/最小化时被单次 snapshot 漏掉）；
+    /// - 候选：其余未追踪的 `.accessory` 应用，交给后台用 `Spaces.snapshot()` 预筛选。
+    private func runningApps() -> (required: [AppRef], accessoryCandidates: [AppRef]) {
+        var required: [AppRef] = []
+        var candidates: [AppRef] = []
+        for app in NSWorkspace.shared.runningApplications {
+            guard let ref = makeAppRef(app) else { continue }
+            if !ref.isAccessory || isTracked(ref.pid) {
+                required.append(ref)
+            } else {
+                candidates.append(ref)
+            }
+        }
+        return (required, candidates)
+    }
+
+    private func makeAppRef(_ app: NSRunningApplication) -> AppRef? {
         let own = ProcessInfo.processInfo.processIdentifier
-        return NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && $0.processIdentifier != own }
-            .map { AppRef(pid: $0.processIdentifier, name: $0.localizedName ?? "", bundleID: $0.bundleIdentifier, isHidden: $0.isHidden) }
+        guard app.processIdentifier != own else { return nil }
+        switch app.activationPolicy {
+        case .regular:
+            return AppRef(
+                pid: app.processIdentifier,
+                name: app.localizedName ?? "",
+                bundleID: app.bundleIdentifier,
+                isHidden: app.isHidden,
+                isAccessory: false
+            )
+        case .accessory:
+            guard !WindowEnumerator.isIgnoredAccessory(bundleID: app.bundleIdentifier) else { return nil }
+            return AppRef(
+                pid: app.processIdentifier,
+                name: app.localizedName ?? "",
+                bundleID: app.bundleIdentifier,
+                isHidden: app.isHidden,
+                isAccessory: true
+            )
+        case .prohibited:
+            return nil
+        @unknown default:
+            return nil
+        }
+    }
+
+    private func isRegularApp(_ pid: pid_t) -> Bool {
+        NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
+    }
+
+    private func isTracked(_ pid: pid_t) -> Bool {
+        windowsByPID[pid] != nil || observers[pid] != nil
     }
 
     private static func isRunning(_ pid: pid_t) -> Bool {

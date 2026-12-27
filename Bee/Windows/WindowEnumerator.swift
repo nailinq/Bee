@@ -26,6 +26,8 @@ nonisolated struct AppRef: Sendable {
     let name: String
     let bundleID: String?
     let isHidden: Bool
+    /// 是否为菜单栏 / 无 Dock 图标应用（activationPolicy == .accessory）。
+    let isAccessory: Bool
 }
 
 /// 一次枚举的输入与输出，用来在多次枚举之间缓存「其他桌面上的窗口」的 AX 对象。
@@ -38,6 +40,8 @@ nonisolated struct EnumerationCache: @unchecked Sendable {
 
 nonisolated struct EnumerationResult: @unchecked Sendable {
     var windows: [WindowInfo] = []
+    /// 本次实际执行过 AX 查询的应用 PID（含命中预筛选的 .accessory 候选应用）。
+    var checkedPIDs: Set<pid_t> = []
     /// 本次新发现找不到 AX 对象的窗口
     var unresolvable: Set<CGWindowID> = []
 }
@@ -47,15 +51,45 @@ nonisolated struct EnumerationResult: @unchecked Sendable {
 /// 当前桌面的窗口用公开的 AX API（kAXWindows）；其他桌面（含全屏）的窗口由 `Spaces` 私有 API 补齐。
 /// 私有 API 不可用时退回只看当前桌面。
 nonisolated enum WindowEnumerator {
+    /// 已知只在后台挂系统级容器 / 占位的系统 UIElement 进程，不做窗口枚举。
+    static let ignoredAccessoryBundleIDs: Set<String> = [
+        "com.apple.dock",
+        "com.apple.WindowManager",
+        "com.apple.controlcenter",
+        "com.apple.notificationcenterui",
+        "com.apple.Spotlight",
+        "com.apple.SystemUIServer",
+        "com.apple.wallpaper.agent",
+        "com.apple.universalcontrol",
+        "com.apple.loginwindow",
+        "com.apple.screencaptureui",
+    ]
+
+    static func isIgnoredAccessory(bundleID: String?) -> Bool {
+        guard let bundleID else { return false }
+        return ignoredAccessoryBundleIDs.contains(bundleID)
+    }
+
+    /// `apps` 中的应用一定会被枚举（普通应用及已在追踪的菜单栏应用）。
+    /// `accessoryCandidates` 为尚未追踪的 `.accessory` 应用：先用 `Spaces.snapshot()`（失败时退回
+    /// `CGWindowListCopyWindowInfo`）预筛选出此刻真有 layer 0 窗口的进程，再按需做 AX 查询。
     /// `observers` 中有对应应用的，顺便给每个窗口注册窗口级通知（关闭、改标题、最小化）。
     static func enumerate(
         apps: [AppRef],
+        accessoryCandidates: [AppRef] = [],
         observers: [pid_t: AppWindowObserver] = [:],
         cache: EnumerationCache = EnumerationCache()
     ) -> EnumerationResult {
         let snapshot = Spaces.snapshot()
+        var targets = apps
+        if !accessoryCandidates.isEmpty {
+            let activeOwnerPIDs = snapshot.map { Set($0.windowOwners.values) } ?? normalLayerWindowOwnerPIDs()
+            targets += accessoryCandidates.filter { activeOwnerPIDs.contains($0.pid) }
+        }
+
         var result = EnumerationResult()
-        for app in apps {
+        for app in targets {
+            result.checkedPIDs.insert(app.pid)
             result.windows += windows(of: app, observer: observers[app.pid], snapshot: snapshot,
                                       cache: cache, unresolvable: &result.unresolvable)
         }
@@ -99,7 +133,13 @@ nonisolated enum WindowEnumerator {
             }
         }
 
-        return elements.map { id, element in
+        return elements.compactMap { id, element in
+            let frame = element.frame
+            let isMinimized: Bool = element.attribute(kAXMinimizedAttribute) ?? false
+            // 排除零尺寸 / 1×1 的隐形占位窗口（最小化窗口不按尺寸排除）。
+            if !isMinimized, let frame, frame.width <= 1 || frame.height <= 1 {
+                return nil
+            }
             observer?.watch(window: element)
             return WindowInfo(
                 id: id,
@@ -108,12 +148,26 @@ nonisolated enum WindowEnumerator {
                 appName: app.name,
                 bundleID: app.bundleID,
                 title: element.attribute(kAXTitleAttribute) ?? "",
-                frame: element.frame,
-                isMinimized: element.attribute(kAXMinimizedAttribute) ?? false,
+                frame: frame,
+                isMinimized: isMinimized,
                 isAppHidden: app.isHidden,
                 isOnCurrentSpace: snapshot?.isOnCurrentSpace(id) ?? true
             )
         }
+    }
+
+    /// 公开 API 退路（Spaces.snapshot 不可用时）：列出所有 layer 0 窗口的所属进程。
+    private static func normalLayerWindowOwnerPIDs() -> Set<pid_t> {
+        let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return [] }
+        var pids = Set<pid_t>()
+        for info in list {
+            guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+            else { continue }
+            pids.insert(pid)
+        }
+        return pids
     }
 
     /// 屏幕上可见窗口的前后顺序（最前面的在最前）。
