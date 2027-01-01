@@ -17,7 +17,6 @@ final class AppState {
     @ObservationIgnored private lazy var switcher = Switcher(
         store: store, prefs: prefs, permissions: permissions, thumbnails: thumbnailCache
     )
-    @ObservationIgnored private var onboarding: OnboardingWindowController?
     @ObservationIgnored private var settings: SettingsWindowController?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var storeStarted = false
@@ -34,7 +33,7 @@ final class AppState {
         applyPreferences()
         prefs.onChange = { [weak self] in self?.applyPreferences() }
         permissions.refresh()
-        if !permissions.accessibility { showOnboarding() }
+        if !permissions.accessibility { showSettings(tab: .permissions) }
         syncListening()
 
         // 辅助功能权限没有变更通知，只能轮询；AXIsProcessTrusted 很轻量。
@@ -53,9 +52,9 @@ final class AppState {
         syncListening()
     }
 
-    func showSettings() {
+    func showSettings(tab: SettingsTab? = nil) {
         if settings == nil { settings = SettingsWindowController(prefs: prefs, permissions: permissions) }
-        settings?.show()
+        settings?.show(tab: tab)
     }
 
     /// 把设置同步给不直接读设置的模块。其余设置由 Switcher 每次打开面板时读取。
@@ -67,11 +66,6 @@ final class AppState {
 
     private func syncThumbnails() {
         thumbnailCache.setEnabled(prefs.showThumbnails && permissions.screenRecording)
-    }
-
-    func showOnboarding() {
-        if onboarding == nil { onboarding = OnboardingWindowController(state: self) }
-        onboarding?.show()
     }
 
     /// 根据「是否有权限、是否暂停」启动或停止全局监听。

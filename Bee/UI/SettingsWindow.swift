@@ -3,30 +3,137 @@ import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 设置窗口。菜单栏应用没有常规窗口，这里用 AppKit 手动管理（同权限引导窗口）。
+/// 设置窗口的分页。
+enum SettingsTab: String, CaseIterable {
+    case general
+    case panel
+    case permissions
+
+    var title: String {
+        switch self {
+        case .general: "通用"
+        case .panel: "面板"
+        case .permissions: "权限"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .panel: "macwindow"
+        case .permissions: "checkmark.shield"
+        }
+    }
+
+    var contentSize: NSSize {
+        switch self {
+        case .general: NSSize(width: 520, height: 390)
+        case .panel: NSSize(width: 520, height: 540)
+        case .permissions: NSSize(width: 520, height: 310)
+        }
+    }
+}
+
+/// 统一设置窗口（含权限引导分页）。菜单栏应用没有常规窗口，这里用 AppKit 手动管理。
 final class SettingsWindowController {
     private let window: NSWindow
+    private let tabs: SettingsTabViewController
+    private let permissions: Permissions
 
     init(prefs: Preferences, permissions: Permissions) {
-        window = NSWindow(
-            contentViewController: NSHostingController(
-                rootView: SettingsView(prefs: prefs, permissions: permissions)
-            )
+        self.permissions = permissions
+        let tabController = SettingsTabViewController(
+            prefs: prefs,
+            permissions: permissions
         )
+        tabs = tabController
+        window = NSWindow(contentViewController: tabController)
         window.title = "Bee 设置"
         window.styleMask = [.titled, .closable]
+        window.toolbarStyle = .preference
         window.isReleasedWhenClosed = false
     }
 
-    func show() {
-        if !window.isVisible { window.center() }
+    func show(tab: SettingsTab? = nil) {
+        let wasVisible = window.isVisible
+        if let tab {
+            tabs.select(tab, animated: wasVisible)
+        } else if !wasVisible, tabs.currentTab == .permissions, permissions.accessibility {
+            // 首次启动引导完权限并关闭窗口后，下次点「设置…」回到「通用」。
+            tabs.select(.general, animated: false)
+        } else if !wasVisible {
+            tabs.syncWindowSize(animated: false)
+        }
+        if !wasVisible { window.center() }
         WindowPresenter.present(window)
     }
 }
 
-private struct SettingsView: View {
+/// 用 AppKit 原生工具栏分页（.toolbar）承载各 SwiftUI 设置页，并在切换时平滑调整窗口高度。
+private final class SettingsTabViewController: NSTabViewController {
+    var currentTab: SettingsTab {
+        SettingsTab.allCases.indices.contains(selectedTabViewItemIndex)
+            ? SettingsTab.allCases[selectedTabViewItemIndex]
+            : .general
+    }
+
+    init(prefs: Preferences, permissions: Permissions) {
+        super.init(nibName: nil, bundle: nil)
+        tabStyle = .toolbar
+        canPropagateSelectedChildViewControllerTitle = false
+
+        addTab(.general, rootView: GeneralSettingsView(prefs: prefs))
+        addTab(.panel, rootView: PanelSettingsView(prefs: prefs, permissions: permissions))
+        addTab(.permissions, rootView: PermissionsSettingsView(permissions: permissions))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func addTab<Content: View>(_ tab: SettingsTab, rootView: Content) {
+        let hosting = NSHostingController(rootView: rootView)
+        hosting.sizingOptions = []
+        hosting.preferredContentSize = tab.contentSize
+
+        let item = NSTabViewItem(viewController: hosting)
+        item.label = tab.title
+        item.image = NSImage(systemSymbolName: tab.symbol, accessibilityDescription: tab.title)
+        item.identifier = tab.rawValue
+        addTabViewItem(item)
+    }
+
+    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        super.tabView(tabView, didSelect: tabViewItem)
+        syncWindowSize(animated: view.window?.isVisible == true)
+    }
+
+    func select(_ tab: SettingsTab, animated: Bool) {
+        guard let index = SettingsTab.allCases.firstIndex(of: tab) else { return }
+        if selectedTabViewItemIndex != index {
+            selectedTabViewItemIndex = index
+        }
+        syncWindowSize(animated: animated)
+    }
+
+    func syncWindowSize(animated: Bool) {
+        guard let window = view.window else { return }
+        let target = currentTab.contentSize
+        if !animated {
+            window.setContentSize(target)
+            return
+        }
+        let newFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: target)).size
+        var frame = window.frame
+        frame.origin.y += frame.height - newFrameSize.height
+        frame.size = newFrameSize
+        window.setFrame(frame, display: true, animate: true)
+    }
+}
+
+// MARK: - 通用
+
+private struct GeneralSettingsView: View {
     @Bindable var prefs: Preferences
-    let permissions: Permissions
 
     var body: some View {
         Form {
@@ -48,8 +155,20 @@ private struct SettingsView: View {
                     note: "在这段时间内松开 ⌥ 就直接切换、不显示面板，避免快速切换时闪一下。"
                 )
             }
+        }
+        .formStyle(.grouped)
+    }
+}
 
-            Section("面板") {
+// MARK: - 面板
+
+private struct PanelSettingsView: View {
+    @Bindable var prefs: Preferences
+    let permissions: Permissions
+
+    var body: some View {
+        Form {
+            Section("外观") {
                 Picker("面板样式", selection: $prefs.panelStyle) {
                     ForEach(PanelStyle.allCases) { Text($0.title).tag($0) }
                 }
@@ -71,6 +190,9 @@ private struct SettingsView: View {
                             .controlSize(.small)
                     }
                 }
+            }
+
+            Section("窗口与交互") {
                 Picker("面板出现位置", selection: $prefs.panelPlacement) {
                     ForEach(PanelPlacement.allCases) { Text($0.title).tag($0) }
                 }
@@ -98,9 +220,97 @@ private struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 680)
     }
 }
+
+// MARK: - 权限
+
+private struct PermissionsSettingsView: View {
+    let permissions: Permissions
+
+    var body: some View {
+        Form {
+            Section {
+                PermissionRow(
+                    title: "辅助功能（必需）",
+                    detail: "用于监听 ⌥Tab、读取和切换其他应用的窗口。授权后立即生效。",
+                    granted: permissions.accessibility,
+                    required: true,
+                    action: permissions.requestAccessibility
+                )
+                PermissionRow(
+                    title: "屏幕录制（可选）",
+                    detail: "只用于显示窗口缩略图。授权后需要重启 Bee 才能生效。",
+                    granted: permissions.screenRecording,
+                    required: false,
+                    action: permissions.requestScreenRecording
+                )
+            } header: {
+                Text(headerText)
+            } footer: {
+                HStack {
+                    Text("在系统设置里打开开关后，这里会自动更新。")
+                    Spacer()
+                    Button("重启 Bee", action: permissions.relaunch)
+                        .controlSize(.small)
+                }
+                .padding(.top, 4)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var headerText: String {
+        if !permissions.accessibility {
+            return "Bee 需要授予「辅助功能」权限才能正常工作"
+        }
+        return "系统权限状态"
+    }
+}
+
+private struct PermissionRow: View {
+    let title: String
+    let detail: String
+    let granted: Bool
+    let required: Bool
+    let action: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: iconName)
+                .font(.title2)
+                .foregroundStyle(iconColor)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            if granted {
+                Text("已授权")
+                    .foregroundStyle(.green)
+                    .fontWeight(.medium)
+            } else {
+                Button("前往授权", action: action)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var iconName: String {
+        if granted { return "checkmark.circle.fill" }
+        return required ? "exclamationmark.circle.fill" : "circle.dashed"
+    }
+
+    private var iconColor: Color {
+        if granted { return .green }
+        return required ? .orange : .secondary
+    }
+}
+
+// MARK: - 通用控件
 
 /// 以毫秒为单位的滑块。
 private struct MillisecondsSlider: View {

@@ -20,14 +20,14 @@ xcodebuild -scheme Bee -configuration Debug test           # 测试（需先添�
 - 环境：Xcode 27.2，部署目标 macOS 27.2，Swift 5 语言模式，`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`（未标注的代码默认在主线程 actor 上）。
 - Bundle ID：`com.mulpet.Bee`
 - 不显示 Dock 图标：构建设置 `INFOPLIST_KEY_LSUIElement = YES`（Info.plist 的 `LSUIElement`），启动前生效，不需要代码。
-- Bee 自己的普通窗口（设置、权限引导）一律用 `WindowPresenter.present` 显示：处理协作式激活被拒、窗口被压在后面的问题，打开期间临时显示 Dock 图标。
+- Bee 自己的普通窗口（如设置窗口）一律用 `WindowPresenter.present` 显示：处理协作式激活被拒、窗口被压在后面的问题，打开期间临时显示 Dock 图标。
 - 日志用 `os.Logger`（subsystem `com.mulpet.Bee`），查看：`log stream --predicate 'subsystem == "com.mulpet.Bee"'`
 
 计划的代码分层（在 `Bee/` 下按目录组织）：
 
 | 目录 | 职责 |
 |---|---|
-| `App/` | 入口、菜单栏、权限引导、设置存储 |
+| `App/` | 入口、菜单栏、权限管理、设置存储 |
 | `Windows/` | 窗口枚举、MRU、增量更新、缩略图缓存 |
 | `Input/` | 全局快捷键（CGEventTap）、按键状态机（切换模式 / Stick 模式 / 动作前缀 / 双字母） |
 | `Hints/` | 角标分配器（纯逻辑，重点单测） |
