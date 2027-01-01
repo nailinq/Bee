@@ -88,7 +88,7 @@ final class Preferences {
             Key.showHiddenApps: true,
             Key.windowScope: WindowScope.all.rawValue,
             Key.panelPlacement: PanelPlacement.mouseScreen.rawValue,
-            Key.mnemonicHints: true,
+            Key.mnemonicHints: false,
             Key.excludedBundleIDs: [String](),
         ])
         panelStyle = PanelStyle(rawValue: defaults.string(forKey: Key.panelStyle) ?? "") ?? .liquidGlass

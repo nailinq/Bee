@@ -23,7 +23,7 @@ nonisolated struct HintAssigner {
     static let reserve = 2
 
     /// 是否用应用名首字母助记；关闭后按固定的手感顺序分配。
-    var useMnemonic = true
+    var useMnemonic = false
 
     /// 当前作为前缀的字母（按启用顺序）。
     private(set) var prefixes: [Character] = []
