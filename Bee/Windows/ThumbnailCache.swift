@@ -5,9 +5,9 @@ import os
 
 /// 缩略图像素尺寸计算（纯逻辑，不依赖系统截图权限，便于单元测试）。
 nonisolated enum ThumbnailSizing {
-    /// 目标像素边界（对应卡片内 200 × 120 pt @2x Retina，留少量余量保持锐利）。
-    static let maxPixelWidth: CGFloat = 440
-    static let maxPixelHeight: CGFloat = 280
+    /// 目标像素边界（对应卡片内 360 × 225 pt @2x Retina，留少量余量保持文字清晰锐利）。
+    static let maxPixelWidth: CGFloat = 800
+    static let maxPixelHeight: CGFloat = 500
     /// 避免把小窗口过度放大造成模糊与内存浪费。
     static let maxScale: CGFloat = 2.0
 
