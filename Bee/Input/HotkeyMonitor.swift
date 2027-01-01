@@ -2,14 +2,20 @@ import CoreGraphics
 import os
 
 enum HotkeyEvent {
-    /// ⌥Tab（reverse = 同时按着 ⇧）。任何时候都会拦截。
+    /// 切换快捷键（reverse = 同时按着 ⇧）。任何时候都会拦截。
     case trigger(reverse: Bool)
-    /// ⌥ 从按下变为松开
-    case optionReleased
+    /// 切换快捷键要求的修饰键不再全部按住（松开即确认切换）
+    case triggerModifiersReleased
     /// 拦截模式下按下的键（角标、动作键、方向键、Esc……）
     case key(Int64, shift: Bool)
-    /// 双击 ⌘（单独按下松开两次，中间没有其他键）
-    case doubleCommand
+    /// 直接打开 / 关闭 Stick 模式（双击修饰键或自定义组合键）
+    case toggleStick
+}
+
+/// 录制快捷键期间上报的底层键盘输入。
+enum RecordedKeyInput {
+    case keyDown(keyCode: Int64, modifiers: ShortcutModifiers)
+    case modifiersChanged(ShortcutModifiers)
 }
 
 /// 全局键盘监听（CGEventTap）。
@@ -24,15 +30,39 @@ final class HotkeyMonitor {
     var isRunning: Bool { tap != nil }
     /// 为 true 时拦截所有按键并转发（面板打开期间由 Switcher 设置）。
     var isCapturing = false
+    /// 是否正在设置界面录制快捷键。
+    var isRecording: Bool { recordingHandler != nil }
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
-    private var optionDown = false
-    private var commandTap = CommandTapDetector()
+    private var switchShortcut: KeyShortcut = .defaultSwitch
+    private var stickShortcut: StickShortcut = .defaultStick
+    private var triggerModifiersHeld = false
+    private var doubleTap = ModifierDoubleTapDetector()
+    private var recordingHandler: ((RecordedKeyInput) -> Void)?
+    /// 已吞掉 keyDown 的按键，等待对应 keyUp 一并吞掉，避免残留 keyUp 漏给前台应用。
+    private var swallowedKeyCodes: Set<Int64> = []
     private let log = Logger(subsystem: "com.mulpet.Bee", category: "Hotkey")
 
-    func setDoubleCommandInterval(milliseconds: Int) {
-        commandTap.interval = UInt64(milliseconds) * 1_000_000
+    func configure(
+        switchShortcut: KeyShortcut,
+        stickShortcut: StickShortcut,
+        doubleTapIntervalMs: Int
+    ) {
+        if self.switchShortcut != switchShortcut {
+            self.switchShortcut = switchShortcut
+            triggerModifiersHeld = false
+        }
+        self.stickShortcut = stickShortcut
+        doubleTap.target = stickShortcut.doubleTapModifier
+        doubleTap.interval = UInt64(doubleTapIntervalMs) * 1_000_000
+    }
+
+    /// 进入或退出快捷键录制模式。录制期间暂停正常热键触发，所有非修饰按键都会吞掉并回调给设置界面。
+    func setRecordingHandler(_ handler: ((RecordedKeyInput) -> Void)?) {
+        recordingHandler = handler
+        triggerModifiersHeld = false
+        doubleTap.reset()
     }
 
     /// 需要辅助功能权限，否则返回 false。
@@ -66,7 +96,10 @@ final class HotkeyMonitor {
         tap = nil
         source = nil
         isCapturing = false
-        optionDown = false
+        triggerModifiersHeld = false
+        recordingHandler = nil
+        swallowedKeyCodes.removeAll()
+        doubleTap.reset()
     }
 
     fileprivate func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -75,15 +108,27 @@ final class HotkeyMonitor {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             log.warning("event tap disabled by system (\(type.rawValue)), re-enabling")
+            swallowedKeyCodes.removeAll()
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return pass
 
         case .flagsChanged:
-            let down = event.flags.contains(.maskAlternate)
-            if optionDown, !down { onEvent?(.optionReleased) }
-            optionDown = down
-            if commandTap.flagsChanged(event.flags, at: event.timestamp) { onEvent?(.doubleCommand) }
-            return pass   // 修饰键本身不拦截，单独按 ⌘ 对应用没有作用
+            let modifiers = ShortcutModifiers(cgEventFlags: event.flags)
+            if let recordingHandler {
+                recordingHandler(.modifiersChanged(modifiers))
+                return pass
+            }
+            let held = switchShortcut.areRequiredModifiersHeld(modifiers)
+            if triggerModifiersHeld, !held { onEvent?(.triggerModifiersReleased) }
+            triggerModifiersHeld = held
+            if doubleTap.flagsChanged(
+                modifiers: modifiers,
+                hasFn: event.flags.contains(.maskSecondaryFn),
+                at: event.timestamp
+            ) {
+                onEvent?(.toggleStick)
+            }
+            return pass   // 修饰键本身不拦截，单独按修饰键对应用没有作用
 
         case .keyDown, .keyUp:
             // Bee 自己合成的按键（如兜底关闭窗口的 ⌘W）直接放行。
@@ -91,78 +136,69 @@ final class HotkeyMonitor {
 
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             let isKeyDown = type == .keyDown
-            if isKeyDown { commandTap.otherKeyPressed() }   // ⌘C、⌘V 等组合键不算双击
-            let shift = event.flags.contains(.maskShift)
+            let modifiers = ShortcutModifiers(cgEventFlags: event.flags)
 
-            if keyCode == KeyCode.tab, Self.isOptionOnly(event.flags) {
-                if isKeyDown { onEvent?(.trigger(reverse: shift)) }
-                return nil   // 吞掉 ⌥Tab 的按下和抬起
+            // 录制模式：直接拦截并上报给设置页，这样连 ⌘Tab / ⌥Tab 也能正常录制。
+            if let recordingHandler {
+                if KeyCode.modifierKeyCodes.contains(keyCode) { return pass }
+                if isKeyDown {
+                    swallowedKeyCodes.insert(keyCode)
+                    recordingHandler(.keyDown(keyCode: keyCode, modifiers: modifiers))
+                } else {
+                    swallowedKeyCodes.remove(keyCode)
+                }
+                return nil
             }
+
+            if !isKeyDown, swallowedKeyCodes.remove(keyCode) != nil {
+                return nil
+            }
+
+            if isKeyDown { doubleTap.otherKeyPressed() }   // ⌘C、⌘V 等组合键不算双击
+
+            if let match = switchShortcut.matchSwitch(keyCode: keyCode, modifiers: modifiers) {
+                if isKeyDown {
+                    swallowedKeyCodes.insert(keyCode)
+                    triggerModifiersHeld = switchShortcut.areRequiredModifiersHeld(modifiers)
+                    onEvent?(.trigger(reverse: match == .reverse))
+                }
+                return nil
+            }
+
+            if let stickCombo = stickShortcut.comboShortcut,
+               stickCombo.matchExact(keyCode: keyCode, modifiers: modifiers) {
+                if isKeyDown {
+                    swallowedKeyCodes.insert(keyCode)
+                    onEvent?(.toggleStick)
+                }
+                return nil
+            }
+
             if isCapturing {
-                if isKeyDown { onEvent?(.key(keyCode, shift: shift)) }
+                if isKeyDown {
+                    swallowedKeyCodes.insert(keyCode)
+                    onEvent?(.key(keyCode, shift: modifiers.contains(.shift)))
+                }
                 return nil   // 面板打开期间按键全部吞掉，避免输入到当前应用
             }
+
+            if isKeyDown { swallowedKeyCodes.remove(keyCode) }
             return pass
 
         default:
             return pass
         }
     }
-
-    /// 按着 ⌥（可以带 ⇧），但没有按 ⌘ / ⌃。
-    private static func isOptionOnly(_ flags: CGEventFlags) -> Bool {
-        flags.contains(.maskAlternate) && !flags.contains(.maskCommand) && !flags.contains(.maskControl)
-    }
 }
 
-/// 识别「双击 ⌘」：300 ms 内两次单独按下并松开 ⌘（左右均可，可混按），
-/// 中间没有按其他键或其他修饰键，且每次按住不超过 300 ms。
-nonisolated struct CommandTapDetector {
-    /// 判定间隔（纳秒），设置里可调。
-    var interval: UInt64 = 300_000_000
-
-    private var commandDown = false
-    private var clean = false
-    private var pressedAt: UInt64 = 0
-    private var lastTapAt: UInt64?
-
-    private static let otherModifiers: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskSecondaryFn]
-
-    /// 返回 true 表示刚完成一次双击。
-    mutating func flagsChanged(_ flags: CGEventFlags, at time: UInt64) -> Bool {
-        let down = flags.contains(.maskCommand)
-        let othersHeld = !flags.isDisjoint(with: Self.otherModifiers)
-
-        if down, !commandDown {                       // 按下 ⌘
-            commandDown = true
-            clean = !othersHeld
-            pressedAt = time
-            if let last = lastTapAt, time - last > interval { lastTapAt = nil }
-            return false
-        }
-        if !down, commandDown {                       // 松开 ⌘
-            commandDown = false
-            guard clean, time - pressedAt <= interval else {
-                lastTapAt = nil
-                return false
-            }
-            if let last = lastTapAt, time - last <= interval {
-                lastTapAt = nil
-                return true
-            }
-            lastTapAt = time
-            return false
-        }
-        if othersHeld {                               // ⌘ 按着时又按了其他修饰键
-            clean = false
-            lastTapAt = nil
-        }
-        return false
-    }
-
-    mutating func otherKeyPressed() {
-        clean = false
-        lastTapAt = nil
+extension ShortcutModifiers {
+    nonisolated init(cgEventFlags flags: CGEventFlags) {
+        var result: ShortcutModifiers = []
+        if flags.contains(.maskControl)   { result.insert(.control) }
+        if flags.contains(.maskAlternate) { result.insert(.option) }
+        if flags.contains(.maskShift)     { result.insert(.shift) }
+        if flags.contains(.maskCommand)   { result.insert(.command) }
+        self = result
     }
 }
 

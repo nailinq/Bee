@@ -27,6 +27,6 @@ struct MenuBarContent: View {
     private var statusText: String {
         if state.isPaused { return "已暂停" }
         if !state.isListening { return "⚠️ 快捷键监听启动失败" }
-        return "⌥Tab 监听中"
+        return "\(state.prefs.switchShortcut.displayString) 监听中"
     }
 }

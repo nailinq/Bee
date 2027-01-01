@@ -3,9 +3,9 @@ import os
 
 /// 面板会话的状态机（FEATURES §2–§4）。界面由 SwitcherPanel 负责。
 ///
-/// - 切换模式：按住 ⌥ 期间；松开 ⌥ 切换到选中项。不能执行动作。
-/// - Stick 模式：按动作键或空格进入；松开 ⌥ 面板不消失，可连续执行动作。
-///   按角标跳转后退出；Esc / 再按 ⌥Tab / 点击面板外部也退出。
+/// - 切换模式：按住切换快捷键的修饰键期间；松开修饰键切换到选中项。不能执行动作。
+/// - Stick 模式：按动作键、空格或 Stick 快捷键进入；松开修饰键面板不消失，可连续执行动作。
+///   按角标跳转后退出；Esc / 再按全局快捷键 / 点击面板外部也退出。
 final class Switcher {
     enum Mode { case switching, stick }
 
@@ -23,8 +23,8 @@ final class Switcher {
     private var mode: Mode = .switching
     /// 本次会话中面板是否已经实际展示（用于确保呼出延迟内快速切走时不触发截图，且进入 Stick 不重复触发）。
     private var panelShownInSession = false
-    /// 本次会话开始后 ⌥ 是否一直按着（Stick 模式下用来区分「继续 Tab 移动」和「再按 ⌥Tab 退出」）
-    private var optionHeld = false
+    /// 本次会话开始后切换快捷键的修饰键是否一直按着（Stick 模式下用来区分「继续移动」和「再按快捷键退出」）
+    private var triggerModifiersHeld = false
     /// 动作前缀，如按了 w 等待选择目标
     private var action: WindowAction?
     /// 双字母角标已输入的第一个字母
@@ -68,24 +68,27 @@ final class Switcher {
     func trigger(reverse: Bool) {
         if !isOpen {
             begin(reverse: reverse)
-        } else if mode == .stick, !optionHeld {
+        } else if mode == .stick, !triggerModifiersHeld {
             close()
         } else {
             move(by: reverse ? -1 : 1)
         }
     }
 
-    /// 双击 ⌘：直接以 Stick 模式打开面板；已打开时关闭。
+    /// Stick 快捷键（双击修饰键或组合键）：未打开时直接以 Stick 模式打开；
+    /// 处于切换模式时转入 Stick 模式；已处于 Stick 模式时关闭。
     func toggleStick() {
-        if isOpen {
-            close()
-        } else {
+        if !isOpen {
             begin(reverse: false, stick: true)
+        } else if mode == .switching {
+            enterStick()
+        } else {
+            close()
         }
     }
 
-    func optionReleased() {
-        optionHeld = false
+    func triggerModifiersReleased() {
+        triggerModifiersHeld = false
         if isOpen, mode == .switching { jump(to: selected) }
     }
 
@@ -180,7 +183,7 @@ final class Switcher {
         isOpen = true
         mode = .switching
         panelShownInSession = false
-        optionHeld = !stick   // 双击 ⌘ 打开时没有按着 ⌥
+        triggerModifiersHeld = !stick   // 直接进 Stick 时没有按住切换修饰键
         action = nil
         pendingPrefix = nil
         removed = []

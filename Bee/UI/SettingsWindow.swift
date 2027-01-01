@@ -27,7 +27,7 @@ enum SettingsTab: String, CaseIterable {
 
     var contentSize: NSSize {
         switch self {
-        case .general: NSSize(width: 520, height: 390)
+        case .general: NSSize(width: 520, height: 440)
         case .panel: NSSize(width: 520, height: 540)
         case .permissions: NSSize(width: 520, height: 310)
         }
@@ -35,23 +35,28 @@ enum SettingsTab: String, CaseIterable {
 }
 
 /// 统一设置窗口（含权限引导分页）。菜单栏应用没有常规窗口，这里用 AppKit 手动管理。
-final class SettingsWindowController {
+final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let tabs: SettingsTabViewController
     private let permissions: Permissions
+    private let recorder: ShortcutRecorder
 
-    init(prefs: Preferences, permissions: Permissions) {
+    init(prefs: Preferences, permissions: Permissions, recorder: ShortcutRecorder) {
         self.permissions = permissions
+        self.recorder = recorder
         let tabController = SettingsTabViewController(
             prefs: prefs,
-            permissions: permissions
+            permissions: permissions,
+            recorder: recorder
         )
         tabs = tabController
         window = NSWindow(contentViewController: tabController)
+        super.init()
         window.title = "Bee 设置"
         window.styleMask = [.titled, .closable]
         window.toolbarStyle = .preference
         window.isReleasedWhenClosed = false
+        window.delegate = self
     }
 
     func show(tab: SettingsTab? = nil) {
@@ -67,24 +72,35 @@ final class SettingsWindowController {
         if !wasVisible { window.center() }
         WindowPresenter.present(window)
     }
+
+    func windowDidResignKey(_ notification: Notification) {
+        recorder.cancel()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        recorder.cancel()
+    }
 }
 
 /// 用 AppKit 原生工具栏分页（.toolbar）承载各 SwiftUI 设置页，并在切换时平滑调整窗口高度。
 private final class SettingsTabViewController: NSTabViewController {
+    private let recorder: ShortcutRecorder
+
     var currentTab: SettingsTab {
         SettingsTab.allCases.indices.contains(selectedTabViewItemIndex)
             ? SettingsTab.allCases[selectedTabViewItemIndex]
             : .general
     }
 
-    init(prefs: Preferences, permissions: Permissions) {
+    init(prefs: Preferences, permissions: Permissions, recorder: ShortcutRecorder) {
+        self.recorder = recorder
         super.init(nibName: nil, bundle: nil)
         tabStyle = .toolbar
         canPropagateSelectedChildViewControllerTitle = false
 
-        addTab(.general, rootView: GeneralSettingsView(prefs: prefs))
+        addTab(.general, rootView: GeneralSettingsView(prefs: prefs, recorder: recorder))
         addTab(.panel, rootView: PanelSettingsView(prefs: prefs, permissions: permissions))
-        addTab(.permissions, rootView: PermissionsSettingsView(permissions: permissions))
+        addTab(.permissions, rootView: PermissionsSettingsView(prefs: prefs, permissions: permissions))
     }
 
     @available(*, unavailable)
@@ -103,6 +119,7 @@ private final class SettingsTabViewController: NSTabViewController {
     }
 
     override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        recorder.cancel()
         super.tabView(tabView, didSelect: tabViewItem)
         syncWindowSize(animated: view.window?.isVisible == true)
     }
@@ -110,6 +127,7 @@ private final class SettingsTabViewController: NSTabViewController {
     func select(_ tab: SettingsTab, animated: Bool) {
         guard let index = SettingsTab.allCases.firstIndex(of: tab) else { return }
         if selectedTabViewItemIndex != index {
+            recorder.cancel()
             selectedTabViewItemIndex = index
         }
         syncWindowSize(animated: animated)
@@ -132,8 +150,74 @@ private final class SettingsTabViewController: NSTabViewController {
 
 // MARK: - 通用
 
+private enum StickTriggerKind: String, CaseIterable, Identifiable {
+    case doubleTap
+    case combo
+    case disabled
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .doubleTap: "双击修饰键"
+        case .combo: "组合键"
+        case .disabled: "关闭"
+        }
+    }
+}
+
 private struct GeneralSettingsView: View {
     @Bindable var prefs: Preferences
+    let recorder: ShortcutRecorder
+
+    @State private var errorMessage: String?
+    /// 用户刚把 Stick 触发方式切到「组合键」但尚未录入时保持选中状态，取消录制时自动回退。
+    @State private var pendingStickCombo = false
+
+    private var stickKindBinding: Binding<StickTriggerKind> {
+        Binding(
+            get: {
+                if pendingStickCombo { return .combo }
+                switch prefs.stickShortcut {
+                case .doubleTap: return .doubleTap
+                case .combo: return .combo
+                case .disabled: return .disabled
+                }
+            },
+            set: { newKind in
+                errorMessage = nil
+                switch newKind {
+                case .doubleTap:
+                    pendingStickCombo = false
+                    recorder.cancel()
+                    if prefs.stickShortcut.doubleTapModifier == nil {
+                        prefs.stickShortcut = .doubleTap(.command)
+                    }
+                case .combo:
+                    if prefs.stickShortcut.comboShortcut != nil {
+                        pendingStickCombo = false
+                    } else {
+                        pendingStickCombo = true
+                        startRecordingStickCombo()
+                    }
+                case .disabled:
+                    pendingStickCombo = false
+                    recorder.cancel()
+                    prefs.stickShortcut = .disabled
+                }
+            }
+        )
+    }
+
+    private var stickDoubleTapModifierBinding: Binding<ModifierKey> {
+        Binding(
+            get: { prefs.stickShortcut.doubleTapModifier ?? .command },
+            set: {
+                errorMessage = nil
+                prefs.stickShortcut = .doubleTap($0)
+            }
+        )
+    }
 
     var body: some View {
         Form {
@@ -141,22 +225,242 @@ private struct GeneralSettingsView: View {
                 LaunchAtLoginToggle()
             }
 
-            Section("快捷键") {
-                LabeledContent("切换窗口", value: "⌥Tab")
-                LabeledContent("直接打开 Stick 模式", value: "双击 ⌘")
-                MillisecondsSlider(
-                    title: "双击 ⌘ 间隔",
-                    value: $prefs.doubleCommandIntervalMs, range: 200...500, step: 50,
-                    note: "两次按下 ⌘ 的最长间隔。太短不容易触发，太长容易误触。"
-                )
+            Section {
+                LabeledContent("切换窗口") {
+                    HStack(spacing: 6) {
+                        ShortcutRecorderButton(
+                            displayText: prefs.switchShortcut.displayString,
+                            isRecording: recorder.isRecording(.switchShortcut),
+                            liveModifiers: recorder.liveModifiers,
+                            action: toggleRecordingSwitch
+                        )
+                        if prefs.switchShortcut != .defaultSwitch {
+                            ResetShortcutButton(helpText: "恢复默认（\(KeyShortcut.defaultSwitch.displayString)）") {
+                                resetSwitchShortcut()
+                            }
+                        }
+                    }
+                }
+
+                LabeledContent("直接打开 Stick 模式") {
+                    HStack(spacing: 6) {
+                        Picker("", selection: stickKindBinding) {
+                            ForEach(StickTriggerKind.allCases) { Text($0.title).tag($0) }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+
+                        if stickKindBinding.wrappedValue == .doubleTap {
+                            Picker("", selection: stickDoubleTapModifierBinding) {
+                                ForEach(ModifierKey.allCases) { Text($0.title).tag($0) }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        } else if stickKindBinding.wrappedValue == .combo {
+                            ShortcutRecorderButton(
+                                displayText: prefs.stickShortcut.comboShortcut?.displayString ?? "点击录制",
+                                isRecording: recorder.isRecording(.stickCombo),
+                                liveModifiers: recorder.liveModifiers,
+                                action: toggleRecordingStickCombo
+                            )
+                        }
+
+                        if prefs.stickShortcut != .defaultStick, !pendingStickCombo {
+                            ResetShortcutButton(helpText: "恢复默认（\(StickShortcut.defaultStick.displayString)）") {
+                                resetStickShortcut()
+                            }
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+
+                if recorder.isRecording, !recorder.usingGlobalTap {
+                    Text("当前处于暂停或未授予辅助功能权限状态，无法录制 ⌘Tab 等系统快捷键。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if KeyCode.letters[prefs.switchShortcut.keyCode] != nil {
+                    Text("提示：切换快捷键使用字母键时，按住 \(prefs.switchShortcut.modifiers.symbols) 期间该字母用于切换窗口，不触发角标定位。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let mod = prefs.stickShortcut.doubleTapModifier {
+                    MillisecondsSlider(
+                        title: "双击 \(mod.symbol) 间隔",
+                        value: $prefs.doubleTapIntervalMs, range: 200...500, step: 50,
+                        note: "两次按下 \(mod.symbol) 的最长间隔。太短不容易触发，太长容易误触。"
+                    )
+                }
+
                 MillisecondsSlider(
                     title: "呼出延迟",
                     value: $prefs.showDelayMs, range: 0...300, step: 25,
-                    note: "在这段时间内松开 ⌥ 就直接切换、不显示面板，避免快速切换时闪一下。"
+                    note: "在这段时间内松开 \(prefs.switchShortcut.modifiers.symbols) 就直接切换、不显示面板，避免快速切换时闪一下。"
                 )
+            } header: {
+                Text("快捷键")
+            } footer: {
+                Text(shortcutFooterText)
             }
         }
         .formStyle(.grouped)
+        .onDisappear {
+            recorder.cancel()
+        }
+    }
+
+    private var shortcutFooterText: String {
+        if !prefs.switchShortcut.modifiers.contains(.shift) {
+            return "按住 \(prefs.switchShortcut.modifiers.symbols) 期间可继续按 \(prefs.switchShortcut.displayString) 切换，加按 ⇧ 反向移动；录制时按 Esc 取消。"
+        }
+        return "点击快捷键按钮后按下新组合键即可修改；录制时按 Esc 取消。"
+    }
+
+    private func toggleRecordingSwitch() {
+        errorMessage = nil
+        if recorder.isRecording(.switchShortcut) {
+            recorder.cancel()
+            return
+        }
+        recorder.start(
+            target: .switchShortcut,
+            onCapture: { captured in
+                handleCapturedSwitch(captured)
+            }
+        )
+    }
+
+    private func handleCapturedSwitch(_ captured: KeyShortcut) {
+        if captured.keyCode == KeyCode.escape {
+            errorMessage = "不能使用 Esc 作为快捷键（Esc 用于取消切换）。"
+            return
+        }
+        if !captured.isValidForSwitch {
+            errorMessage = "切换快捷键必须包含 ⌘、⌥ 或 ⌃ 修饰键（松开修饰键时确认切换）。"
+            return
+        }
+        if ShortcutValidator.conflicts(switchShortcut: captured, stickShortcut: prefs.stickShortcut) {
+            errorMessage = "与「直接打开 Stick 模式」快捷键冲突，请更换其他组合键。"
+            return
+        }
+        errorMessage = nil
+        prefs.switchShortcut = captured
+        recorder.finish()
+    }
+
+    private func toggleRecordingStickCombo() {
+        errorMessage = nil
+        if recorder.isRecording(.stickCombo) {
+            recorder.cancel()
+            return
+        }
+        startRecordingStickCombo()
+    }
+
+    private func startRecordingStickCombo() {
+        recorder.start(
+            target: .stickCombo,
+            onCapture: { captured in
+                handleCapturedStickCombo(captured)
+            },
+            onCancel: {
+                pendingStickCombo = false
+            }
+        )
+    }
+
+    private func handleCapturedStickCombo(_ captured: KeyShortcut) {
+        if captured.keyCode == KeyCode.escape {
+            errorMessage = "不能使用 Esc 作为快捷键。"
+            return
+        }
+        if !captured.isValidForStickCombo {
+            errorMessage = "组合键需包含 ⌘、⌥ 或 ⌃ 修饰键，或使用功能键（F1–F20）。"
+            return
+        }
+        if ShortcutValidator.conflicts(switchShortcut: prefs.switchShortcut, stickShortcut: .combo(captured)) {
+            errorMessage = "与「切换窗口」快捷键（或其 ⇧ 反向组合）冲突，请更换其他组合键。"
+            return
+        }
+        errorMessage = nil
+        pendingStickCombo = false
+        prefs.stickShortcut = .combo(captured)
+        recorder.finish()
+    }
+
+    private func resetSwitchShortcut() {
+        errorMessage = nil
+        recorder.cancel()
+        if ShortcutValidator.conflicts(switchShortcut: .defaultSwitch, stickShortcut: prefs.stickShortcut) {
+            errorMessage = "恢复默认 \(KeyShortcut.defaultSwitch.displayString) 与当前 Stick 快捷键冲突，请先修改 Stick 快捷键。"
+            return
+        }
+        prefs.switchShortcut = .defaultSwitch
+    }
+
+    private func resetStickShortcut() {
+        errorMessage = nil
+        pendingStickCombo = false
+        recorder.cancel()
+        prefs.stickShortcut = .defaultStick
+    }
+}
+
+/// 可点击录制的快捷键按钮。
+private struct ShortcutRecorderButton: View {
+    let displayText: String
+    let isRecording: Bool
+    let liveModifiers: ShortcutModifiers
+    let action: () -> Void
+
+    private var labelText: String {
+        guard isRecording else { return displayText }
+        return liveModifiers.isEmpty ? "按下快捷键…" : "\(liveModifiers.symbols)…"
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(labelText)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isRecording ? Color.accentColor : Color.primary)
+                .frame(minWidth: 108, minHeight: 24)
+                .padding(.horizontal, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isRecording ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                            isRecording ? Color.accentColor : Color.primary.opacity(0.18),
+                            lineWidth: isRecording ? 1.5 : 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .help(isRecording ? "按下新快捷键，或按 Esc 取消" : "点击修改快捷键")
+    }
+}
+
+private struct ResetShortcutButton: View {
+    let helpText: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.borderless)
+        .help(helpText)
     }
 }
 
@@ -226,6 +530,7 @@ private struct PanelSettingsView: View {
 // MARK: - 权限
 
 private struct PermissionsSettingsView: View {
+    let prefs: Preferences
     let permissions: Permissions
 
     var body: some View {
@@ -233,7 +538,7 @@ private struct PermissionsSettingsView: View {
             Section {
                 PermissionRow(
                     title: "辅助功能（必需）",
-                    detail: "用于监听 ⌥Tab、读取和切换其他应用的窗口。授权后立即生效。",
+                    detail: "用于监听 \(prefs.switchShortcut.displayString)、读取和切换其他应用的窗口。授权后立即生效。",
                     granted: permissions.accessibility,
                     required: true,
                     action: permissions.requestAccessibility
