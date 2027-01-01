@@ -11,6 +11,10 @@ final class WindowStore {
     var windows: [WindowInfo] { windowsByPID.values.flatMap { $0 } }
     /// 窗口列表变化回调（主线程）。
     var onChange: (() -> Void)?
+    /// 焦点离开某个窗口时回调（主线程），参数为刚刚失焦的窗口 ID。
+    var onFocusLeave: ((CGWindowID) -> Void)?
+    /// 存活窗口集合变化时回调（主线程），用于清理已关闭窗口的附属缓存（如缩略图）。
+    var onLiveWindowsChanged: ((Set<CGWindowID>) -> Void)?
 
     private var windowsByPID: [pid_t: [WindowInfo]] = [:]
     /// 每次读取某应用的窗口时加一；结果返回时版本已变说明有更新的读取在进行，丢弃旧结果。
@@ -26,6 +30,9 @@ final class WindowStore {
     private var focusStamps: [CGWindowID: Int] = [:]
     private var nextStamp = 1
     private var seeded = false
+    /// 当前最前端（最近获得焦点）的窗口 ID 及其焦点戳，用于识别「切走窗口」事件。
+    private var currentFocusedID: CGWindowID?
+    private var currentFocusedStamp = 0
 
     /// 查找过但找不到 AX 对象的其他桌面窗口 → 记录时间。60 秒后过期重试（窗口可能刚创建还没准备好）。
     private var unresolvable: [CGWindowID: ContinuousClock.Instant] = [:]
@@ -131,6 +138,7 @@ final class WindowStore {
             }
             self.seedStampsIfNeeded()
             self.pruneStamps()
+            self.onLiveWindowsChanged?(Set(self.windows.map(\.id)))
             self.log.debug("full refresh: \(result.windows.count) windows in \((clock.now - begin).milliseconds) ms")
             self.onChange?()
         }
@@ -182,7 +190,10 @@ final class WindowStore {
         appRefreshTasks.removeValue(forKey: pid)?.cancel()
         observers.removeValue(forKey: pid)?.detach()
         icons[pid] = nil
-        if windowsByPID.removeValue(forKey: pid) != nil, notify { onChange?() }
+        if windowsByPID.removeValue(forKey: pid) != nil {
+            onLiveWindowsChanged?(Set(windows.map(\.id)))
+            if notify { onChange?() }
+        }
     }
 
     /// 已知的 AX 对象（含其他桌面的窗口）和暂不重试的窗口，交给后台枚举复用。
@@ -297,14 +308,24 @@ final class WindowStore {
 
     private func apply(stamp: Int, to id: CGWindowID) {
         if (focusStamps[id] ?? 0) < stamp { focusStamps[id] = stamp }
+        guard stamp > currentFocusedStamp else { return }
+        let previous = currentFocusedID
+        currentFocusedStamp = stamp
+        currentFocusedID = id
+        if let previous, previous != id { onFocusLeave?(previous) }
     }
 
     /// 首次读取后，用屏幕前后层级给现有窗口一个初始顺序（Bee 启动前的使用历史无从得知）。
     private func seedStampsIfNeeded() {
         guard !seeded else { return }
         seeded = true
-        for id in WindowEnumerator.onScreenOrder().reversed() where focusStamps[id] == nil {
+        let ordered = WindowEnumerator.onScreenOrder()
+        for id in ordered.reversed() where focusStamps[id] == nil {
             focusStamps[id] = takeStamp()
+        }
+        if currentFocusedID == nil, let front = ordered.first {
+            currentFocusedID = front
+            currentFocusedStamp = focusStamps[front] ?? 0
         }
     }
 

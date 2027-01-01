@@ -7,8 +7,12 @@ import UniformTypeIdentifiers
 final class SettingsWindowController {
     private let window: NSWindow
 
-    init(prefs: Preferences) {
-        window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(prefs: prefs)))
+    init(prefs: Preferences, permissions: Permissions) {
+        window = NSWindow(
+            contentViewController: NSHostingController(
+                rootView: SettingsView(prefs: prefs, permissions: permissions)
+            )
+        )
         window.title = "Bee 设置"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
@@ -22,6 +26,7 @@ final class SettingsWindowController {
 
 private struct SettingsView: View {
     @Bindable var prefs: Preferences
+    let permissions: Permissions
 
     var body: some View {
         Form {
@@ -47,6 +52,24 @@ private struct SettingsView: View {
             Section("面板") {
                 Picker("面板样式", selection: $prefs.panelStyle) {
                     ForEach(PanelStyle.allCases) { Text($0.title).tag($0) }
+                }
+                Toggle(isOn: $prefs.showThumbnails) {
+                    Text("显示窗口缩略图")
+                    Text("显示窗口内容预览。需要「屏幕录制」权限；未授权时自动使用图标样式。")
+                }
+                if prefs.showThumbnails && !permissions.screenRecording {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("未授予「屏幕录制」权限，授权后需重启 Bee 才能生效。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("前往授权") { permissions.requestScreenRecording() }
+                            .controlSize(.small)
+                        Button("重启 Bee") { permissions.relaunch() }
+                            .controlSize(.small)
+                    }
                 }
                 Picker("面板出现位置", selection: $prefs.panelPlacement) {
                     ForEach(PanelPlacement.allCases) { Text($0.title).tag($0) }
@@ -75,7 +98,7 @@ private struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 640)
+        .frame(width: 520, height: 680)
     }
 }
 

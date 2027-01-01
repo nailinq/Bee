@@ -14,11 +14,15 @@ final class Switcher {
 
     private let store: WindowStore
     private let prefs: Preferences
+    private let permissions: Permissions
+    private let thumbnails: ThumbnailCache
     private let panel = SwitcherPanel()
     private var hints = HintAssigner()
 
     private(set) var isOpen = false
     private var mode: Mode = .switching
+    /// 本次会话中面板是否已经实际展示（用于确保呼出延迟内快速切走时不触发截图，且进入 Stick 不重复触发）。
+    private var panelShownInSession = false
     /// 本次会话开始后 ⌥ 是否一直按着（Stick 模式下用来区分「继续 Tab 移动」和「再按 ⌥Tab 退出」）
     private var optionHeld = false
     /// 动作前缀，如按了 w 等待选择目标
@@ -35,9 +39,11 @@ final class Switcher {
     private var sessionScreen: NSScreen?
     private let log = Logger(subsystem: "com.mulpet.Bee", category: "Switcher")
 
-    init(store: WindowStore, prefs: Preferences) {
+    init(store: WindowStore, prefs: Preferences, permissions: Permissions, thumbnails: ThumbnailCache) {
         self.store = store
         self.prefs = prefs
+        self.permissions = permissions
+        self.thumbnails = thumbnails
         panel.onHover = { [weak self] index in
             guard let self, !self.prefs.ignoreMouseHover else { return }
             self.select(index)
@@ -51,6 +57,10 @@ final class Switcher {
             }
         }
         store.onChange = { [weak self] in self?.mergeLatestWindows() }
+        thumbnails.onBatchUpdate = { [weak self] batch in
+            guard let self, self.isOpen, self.thumbnailsActive else { return }
+            self.panel.mergeThumbnails(batch)
+        }
     }
 
     // MARK: - 来自按键监听的事件
@@ -111,7 +121,16 @@ final class Switcher {
     }
 
     func refreshAppearance() {
-        if isOpen { refreshPanelState() }
+        guard isOpen else { return }
+        if thumbnailsActive {
+            panel.setThumbnails(thumbnails.snapshot(for: items.map(\.id)))
+            updatePanel()
+            if panelShownInSession { refreshThumbnails() }
+        } else {
+            thumbnails.cancelRefresh()
+            panel.clearThumbnails()
+            updatePanel()
+        }
     }
 
     // MARK: - 字母键
@@ -160,6 +179,7 @@ final class Switcher {
         let started = clock.now
         isOpen = true
         mode = .switching
+        panelShownInSession = false
         optionHeld = !stick   // 双击 ⌘ 打开时没有按着 ⌥
         action = nil
         pendingPrefix = nil
@@ -184,6 +204,11 @@ final class Switcher {
             selected = firstIsCurrent && items.count > 1 ? 1 : 0
         }
         onCaptureChange?(true)
+        if thumbnailsActive {
+            panel.setThumbnails(thumbnails.snapshot(for: items.map(\.id)))
+        } else {
+            panel.clearThumbnails()
+        }
         updatePanel()
         // 性能目标（FEATURES §8）：准备耗时 < 50 ms。呼出延迟是有意等待，不计入。
         log.info("session prepared: \(self.items.count) windows in \((clock.now - started).milliseconds) ms")
@@ -199,11 +224,18 @@ final class Switcher {
             try? await Task.sleep(for: self.prefs.showDelay)
             guard !Task.isCancelled, self.isOpen else { return }
             let showStart = clock.now
-            self.panel.show()
+            self.presentPanel()
             self.log.info("panel shown in \((clock.now - showStart).milliseconds) ms (total \((clock.now - started).milliseconds) ms incl. delay)")
         }
         // 缓存可能稍旧：后台刷新一次，结果到达后合并（见 mergeLatestWindows）。
         store.refresh()
+    }
+
+    private func presentPanel() {
+        let firstShow = !panelShownInSession
+        panelShownInSession = true
+        panel.show()
+        if firstShow { refreshThumbnails() }
     }
 
     private func enterStick() {
@@ -211,7 +243,7 @@ final class Switcher {
         mode = .stick
         showTask?.cancel()
         showTask = nil
-        panel.show()
+        presentPanel()
         // 全局鼠标监听只会收到发往其他应用的点击，正好对应「点击面板外部」。
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated { self?.close() }
@@ -223,13 +255,16 @@ final class Switcher {
         guard isOpen else { return }
         isOpen = false
         mode = .switching
+        panelShownInSession = false
         action = nil
         pendingPrefix = nil
         showTask?.cancel()
         showTask = nil
         if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
         outsideClickMonitor = nil
+        thumbnails.cancelRefresh()
         panel.hide()
+        panel.clearThumbnails()
         onCaptureChange?(false)
     }
 
@@ -319,6 +354,10 @@ final class Switcher {
 
         items = merged
         selected = merged.firstIndex { $0.id == selectedID } ?? min(selected, max(merged.count - 1, 0))
+        if !added.isEmpty, thumbnailsActive {
+            panel.mergeThumbnails(thumbnails.snapshot(for: added.map(\.id)))
+            if panelShownInSession { refreshThumbnails() }
+        }
         updatePanel(animated: true)
     }
 
@@ -365,11 +404,27 @@ final class Switcher {
         refreshPanelState()
     }
 
+    private var thumbnailsActive: Bool {
+        prefs.showThumbnails && permissions.screenRecording
+    }
+
+    private func refreshThumbnails() {
+        guard thumbnailsActive else { return }
+        let targets = items.map { window in
+            ThumbnailCache.Target(
+                id: window.id,
+                preferExistingCache: window.isMinimized || window.isAppHidden
+            )
+        }
+        thumbnails.refresh(targets: targets)
+    }
+
     // MARK: - 界面
 
     private var panelState: SwitcherPanelState {
         SwitcherPanelState(
             style: prefs.panelStyle,
+            showThumbnails: thumbnailsActive,
             isStick: mode == .stick,
             action: action,
             pendingPrefix: pendingPrefix.map { String($0).uppercased() }

@@ -13,9 +13,10 @@ struct SwitcherItem: Identifiable {
     let isDimmed: Bool
 }
 
-/// 会话状态：决定面板材质、提示栏内容、角标颜色、双字母输入时的高亮。
+/// 会话状态：决定面板材质、缩略图模式、提示栏内容、角标颜色、双字母输入时的高亮。
 struct SwitcherPanelState {
     var style: PanelStyle = .liquidGlass
+    var showThumbnails = false
     var isStick = false
     var action: WindowAction?
     /// 已输入的双字母前缀（大写）
@@ -89,6 +90,22 @@ final class SwitcherPanel {
         model.state = state
     }
 
+    /// 一次性设置初始缓存缩略图（不触发布局重算或动画中断）。
+    func setThumbnails(_ thumbnails: [CGWindowID: CGImage]) {
+        model.thumbnails = thumbnails
+    }
+
+    /// 合并后台新截得的缩略图（不触发布局重算或动画中断）。
+    func mergeThumbnails(_ batch: [CGWindowID: CGImage]) {
+        for (id, image) in batch { model.thumbnails[id] = image }
+    }
+
+    /// 关闭面板或关闭缩略图开关时释放视图模型里的图片引用。
+    func clearThumbnails() {
+        guard !model.thumbnails.isEmpty else { return }
+        model.thumbnails.removeAll()
+    }
+
     func show() {
         layout(on: targetScreen ?? Screens.withMouse())
         panel.orderFrontRegardless()
@@ -102,15 +119,18 @@ final class SwitcherPanel {
     private func layout(on screen: NSScreen?) {
         guard let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
         typealias L = SwitcherLayout
+        let showThumbnails = model.state.showThumbnails
+        let itemWidth = L.itemWidth(showThumbnails: showThumbnails)
+        let itemHeight = L.itemHeight(showThumbnails: showThumbnails)
         let count = max(model.items.count, 1)
-        let maxColumns = max(1, Int((visible.width * 0.85 - 2 * L.padding + L.spacing) / (L.itemWidth + L.spacing)))
+        let maxColumns = max(1, Int((visible.width * 0.85 - 2 * L.padding + L.spacing) / (itemWidth + L.spacing)))
         columns = min(count, maxColumns)
         let rows = Int((Double(count) / Double(columns)).rounded(.up))
         model.columns = columns
 
-        let width = CGFloat(columns) * (L.itemWidth + L.spacing) - L.spacing + 2 * L.padding
+        let width = CGFloat(columns) * (itemWidth + L.spacing) - L.spacing + 2 * L.padding
         let footer = model.state.isStick ? L.footerHeight : 0
-        let fullHeight = CGFloat(rows) * (L.itemHeight + L.spacing) - L.spacing + 2 * L.padding + footer
+        let fullHeight = CGFloat(rows) * (itemHeight + L.spacing) - L.spacing + 2 * L.padding + footer
         let height = min(fullHeight, visible.height * 0.85)
         let frame = NSRect(x: visible.midX - width / 2, y: visible.midY - height / 2, width: width, height: height)
         panel.setFrame(frame.integral, display: true)
@@ -123,18 +143,31 @@ private final class FirstMouseHostingView<Content: View>: NSHostingView<Content>
 }
 
 private enum SwitcherLayout {
-    static let itemWidth: CGFloat = 150
-    static let itemHeight: CGFloat = 140
+    static let iconItemWidth: CGFloat = 150
+    static let iconItemHeight: CGFloat = 140
+    static let thumbnailItemWidth: CGFloat = 220
+    static let thumbnailItemHeight: CGFloat = 180
+    static let thumbnailWidth: CGFloat = 200
+    static let thumbnailHeight: CGFloat = 120
     static let spacing: CGFloat = 10
     static let padding: CGFloat = 18
     static let liquidCornerRadius: CGFloat = 34
     static let frostedCornerRadius: CGFloat = 28
     static let footerHeight: CGFloat = 36
+
+    static func itemWidth(showThumbnails: Bool) -> CGFloat {
+        showThumbnails ? thumbnailItemWidth : iconItemWidth
+    }
+
+    static func itemHeight(showThumbnails: Bool) -> CGFloat {
+        showThumbnails ? thumbnailItemHeight : iconItemHeight
+    }
 }
 
 @Observable
 private final class SwitcherModel {
     var items: [SwitcherItem] = []
+    var thumbnails: [CGWindowID: CGImage] = [:]
     var selected = 0
     var columns = 1
     var state = SwitcherPanelState()
@@ -168,15 +201,21 @@ private struct SwitcherView: View {
     }
 
     private var grid: some View {
-        ScrollViewReader { proxy in
+        let itemWidth = SwitcherLayout.itemWidth(showThumbnails: model.state.showThumbnails)
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVGrid(
-                    columns: Array(repeating: GridItem(.fixed(SwitcherLayout.itemWidth), spacing: SwitcherLayout.spacing),
+                    columns: Array(repeating: GridItem(.fixed(itemWidth), spacing: SwitcherLayout.spacing),
                                    count: model.columns),
                     spacing: SwitcherLayout.spacing
                 ) {
                     ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
-                        ItemView(item: item, isSelected: index == model.selected, state: model.state)
+                        ItemView(
+                            item: item,
+                            thumbnail: model.state.showThumbnails ? model.thumbnails[item.id] : nil,
+                            isSelected: index == model.selected,
+                            state: model.state
+                        )
                             .id(item.id)
                             .transition(.opacity.combined(with: .scale(scale: 0.85)))
                             .onHover { inside in if inside { model.onHover(index) } }
@@ -262,6 +301,7 @@ private struct StickFooter: View {
 
 private struct ItemView: View {
     let item: SwitcherItem
+    let thumbnail: CGImage?
     let isSelected: Bool
     let state: SwitcherPanelState
 
@@ -274,29 +314,18 @@ private struct ItemView: View {
     }
 
     var body: some View {
-        VStack(spacing: 6) {
-            icon
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 64, height: 64)
-                .opacity(isLiquid && item.isDimmed ? 0.55 : 1)
-                .shadow(color: isLiquid ? .black.opacity(0.28) : .clear, radius: 5, y: 2)
-            titleText
-                .font(.system(size: 12, weight: isLiquid ? .semibold : .medium))
-                .lineLimit(2)
-                .truncationMode(.middle)
-                .multilineTextAlignment(.center)
-                .opacity(isLiquid && item.isDimmed ? 0.65 : 1)
-                .shadow(color: isLiquid ? .black.opacity(0.8) : .clear, radius: 2, y: 1)
-            Text(item.appName)
-                .font(.system(size: 10, weight: isLiquid ? .medium : .regular))
-                .foregroundStyle(isLiquid ? AnyShapeStyle(.white.opacity(0.78)) : AnyShapeStyle(.secondary))
-                .lineLimit(1)
-                .opacity(isLiquid && item.isDimmed ? 0.65 : 1)
-                .shadow(color: isLiquid ? .black.opacity(0.8) : .clear, radius: 2, y: 1)
+        Group {
+            if state.showThumbnails {
+                thumbnailContent
+            } else {
+                iconContent
+            }
         }
         .padding(10)
-        .frame(width: SwitcherLayout.itemWidth, height: SwitcherLayout.itemHeight)
+        .frame(
+            width: SwitcherLayout.itemWidth(showThumbnails: state.showThumbnails),
+            height: SwitcherLayout.itemHeight(showThumbnails: state.showThumbnails)
+        )
         .opacity(!isLiquid && item.isDimmed ? 0.55 : 1)
         .background {
             if isSelected {
@@ -333,11 +362,95 @@ private struct ItemView: View {
                         }
                     }
                     .shadow(color: isLiquid ? .black.opacity(0.28) : .clear, radius: 3, y: 1)
-                    .padding(6)
+                    .padding(state.showThumbnails ? 12 : 6)
             }
         }
         .opacity(isFilteredOut ? 0.2 : 1)
         .contentShape(.rect)
+    }
+
+    private var iconContent: some View {
+        VStack(spacing: 6) {
+            icon
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 64, height: 64)
+                .opacity(isLiquid && item.isDimmed ? 0.55 : 1)
+                .shadow(color: isLiquid ? .black.opacity(0.28) : .clear, radius: 5, y: 2)
+            titleText
+                .font(.system(size: 12, weight: isLiquid ? .semibold : .medium))
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .multilineTextAlignment(.center)
+                .opacity(isLiquid && item.isDimmed ? 0.65 : 1)
+                .shadow(color: isLiquid ? .black.opacity(0.8) : .clear, radius: 2, y: 1)
+            Text(item.appName)
+                .font(.system(size: 10, weight: isLiquid ? .medium : .regular))
+                .foregroundStyle(isLiquid ? AnyShapeStyle(.white.opacity(0.78)) : AnyShapeStyle(.secondary))
+                .lineLimit(1)
+                .opacity(isLiquid && item.isDimmed ? 0.65 : 1)
+                .shadow(color: isLiquid ? .black.opacity(0.8) : .clear, radius: 2, y: 1)
+        }
+    }
+
+    private var thumbnailContent: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isLiquid ? Color.black.opacity(0.22) : Color.primary.opacity(0.06))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(
+                                isLiquid ? Color.white.opacity(0.14) : Color.primary.opacity(0.08),
+                                lineWidth: 0.5
+                            )
+                    }
+
+                if let thumbnail {
+                    Image(decorative: thumbnail, scale: 2.0)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                        .padding(4)
+                } else {
+                    icon
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 48, height: 48)
+                        .opacity(0.85)
+                        .shadow(color: isLiquid ? .black.opacity(0.28) : .clear, radius: 4, y: 2)
+                }
+            }
+            .frame(width: SwitcherLayout.thumbnailWidth, height: SwitcherLayout.thumbnailHeight)
+            .overlay(alignment: .bottomTrailing) {
+                if thumbnail != nil {
+                    icon
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 24, height: 24)
+                        .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                        .padding(5)
+                }
+            }
+            .opacity(isLiquid && item.isDimmed ? 0.55 : 1)
+
+            VStack(spacing: 2) {
+                titleText
+                    .font(.system(size: 12, weight: isLiquid ? .semibold : .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .opacity(isLiquid && item.isDimmed ? 0.65 : 1)
+                    .shadow(color: isLiquid ? .black.opacity(0.8) : .clear, radius: 2, y: 1)
+                Text(item.appName)
+                    .font(.system(size: 10, weight: isLiquid ? .medium : .regular))
+                    .foregroundStyle(isLiquid ? AnyShapeStyle(.white.opacity(0.78)) : AnyShapeStyle(.secondary))
+                    .lineLimit(1)
+                    .opacity(isLiquid && item.isDimmed ? 0.65 : 1)
+                    .shadow(color: isLiquid ? .black.opacity(0.8) : .clear, radius: 2, y: 1)
+            }
+            .frame(maxWidth: .infinity)
+        }
     }
 
     private var titleText: Text {

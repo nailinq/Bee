@@ -13,7 +13,10 @@ final class AppState {
 
     @ObservationIgnored private let hotkey = HotkeyMonitor()
     @ObservationIgnored private let store = WindowStore()
-    @ObservationIgnored private lazy var switcher = Switcher(store: store, prefs: prefs)
+    @ObservationIgnored private let thumbnailCache = ThumbnailCache()
+    @ObservationIgnored private lazy var switcher = Switcher(
+        store: store, prefs: prefs, permissions: permissions, thumbnails: thumbnailCache
+    )
     @ObservationIgnored private var onboarding: OnboardingWindowController?
     @ObservationIgnored private var settings: SettingsWindowController?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -26,6 +29,8 @@ final class AppState {
 
         hotkey.onEvent = { [weak self] event in self?.handle(event) }
         switcher.onCaptureChange = { [weak self] capturing in self?.hotkey.isCapturing = capturing }
+        store.onFocusLeave = { [weak self] id in self?.thumbnailCache.captureOnFocusLeave(id) }
+        store.onLiveWindowsChanged = { [weak self] ids in self?.thumbnailCache.prune(keeping: ids) }
         applyPreferences()
         prefs.onChange = { [weak self] in self?.applyPreferences() }
         permissions.refresh()
@@ -49,14 +54,19 @@ final class AppState {
     }
 
     func showSettings() {
-        if settings == nil { settings = SettingsWindowController(prefs: prefs) }
+        if settings == nil { settings = SettingsWindowController(prefs: prefs, permissions: permissions) }
         settings?.show()
     }
 
     /// 把设置同步给不直接读设置的模块。其余设置由 Switcher 每次打开面板时读取。
     private func applyPreferences() {
         hotkey.setDoubleCommandInterval(milliseconds: prefs.doubleCommandIntervalMs)
+        syncThumbnails()
         switcher.refreshAppearance()
+    }
+
+    private func syncThumbnails() {
+        thumbnailCache.setEnabled(prefs.showThumbnails && permissions.screenRecording)
     }
 
     func showOnboarding() {
@@ -66,6 +76,7 @@ final class AppState {
 
     /// 根据「是否有权限、是否暂停」启动或停止全局监听。
     private func syncListening() {
+        syncThumbnails()
         // 窗口枚举也依赖辅助功能权限，授权后才开始。
         if permissions.accessibility, !storeStarted {
             storeStarted = true

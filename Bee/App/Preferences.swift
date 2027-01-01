@@ -47,6 +47,7 @@ final class Preferences {
 
     private enum Key {
         static let panelStyle = "panelStyle"
+        static let showThumbnails = "showThumbnails"
         static let ignoreMouseHover = "ignoreMouseHover"
         static let showDelayMs = "showDelayMs"
         static let doubleCommandIntervalMs = "doubleCommandIntervalMs"
@@ -61,6 +62,8 @@ final class Preferences {
     private let defaults = UserDefaults.standard
 
     var panelStyle: PanelStyle { didSet { save(panelStyle.rawValue, Key.panelStyle) } }
+    /// 开启后面板显示各窗口的画面缩略图（需屏幕录制权限，未授权时自动退回图标样式）。
+    var showThumbnails: Bool { didSet { save(showThumbnails, Key.showThumbnails) } }
     /// 开启后鼠标悬停不改变选中项（避免面板弹出在鼠标下方时误选），点击仍有效。
     var ignoreMouseHover: Bool { didSet { save(ignoreMouseHover, Key.ignoreMouseHover) } }
     /// 呼出延迟：快速按下松开 ⌥Tab 时不显示面板，直接切换（避免闪烁）。
@@ -81,6 +84,7 @@ final class Preferences {
     init() {
         defaults.register(defaults: [
             Key.panelStyle: PanelStyle.liquidGlass.rawValue,
+            Key.showThumbnails: false,
             Key.ignoreMouseHover: true,
             Key.showDelayMs: 100,
             Key.doubleCommandIntervalMs: 300,
@@ -92,6 +96,7 @@ final class Preferences {
             Key.excludedBundleIDs: [String](),
         ])
         panelStyle = PanelStyle(rawValue: defaults.string(forKey: Key.panelStyle) ?? "") ?? .liquidGlass
+        showThumbnails = defaults.bool(forKey: Key.showThumbnails)
         ignoreMouseHover = defaults.bool(forKey: Key.ignoreMouseHover)
         showDelayMs = defaults.integer(forKey: Key.showDelayMs)
         doubleCommandIntervalMs = defaults.integer(forKey: Key.doubleCommandIntervalMs)
